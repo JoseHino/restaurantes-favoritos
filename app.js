@@ -168,7 +168,27 @@ async function entrar(u) {
     return;
   }
   mostrar("v-cargando");
+  $("#cargando-msg").textContent = "Cargando…";
+  $("#cargando-error").hidden = true;
   limpiarSuscripciones();
+  try {
+    await prepararAcceso(u);
+  } catch (e) {
+    console.error("[restaurantes] entrar:", e);
+    $("#cargando-msg").textContent = "No se ha podido abrir. Pulsa «Reintentar».";
+    $("#cargando-error").hidden = false;
+  }
+}
+$("#b-reintentar").addEventListener("click", async () => {
+  $("#cargando-msg").textContent = "Cargando…";
+  $("#cargando-error").hidden = true;
+  if (auth.currentUser) { await auth.currentUser.reload(); entrar(auth.currentUser); }
+});
+
+async function prepararAcceso(u) {
+  // Si el correo se acaba de verificar, el permiso guardado aún dice "sin verificar": se renueva.
+  const token = await u.getIdTokenResult();
+  if (!token.claims.email_verified) await u.getIdToken(true);
 
   // ¿Es el administrador? Solo él puede leer la lista de usuarios.
   try {
