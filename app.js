@@ -1,0 +1,664 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js";
+import {
+  getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword,
+  sendEmailVerification, sendPasswordResetEmail, updateProfile, signOut,
+  GoogleAuthProvider, signInWithPopup
+} from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
+import {
+  getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs,
+  onSnapshot, serverTimestamp, deleteField
+} from "https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js";
+import { firebaseConfig } from "./firebase-config.js";
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+auth.languageCode = "es"; // correos de verificación y contraseña en español
+const db = getFirestore(app);
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const URL_VUELTA = location.origin + location.pathname;
+
+/* ---------- Estado ---------- */
+let yo = null;          // usuario de Firebase
+let soyAdmin = false;
+let restaurantes = [];  // [{id, ...datos}]
+let seleccionado = null;
+let miPosicion = null;
+const desuscribir = [];
+
+/* ---------- Vistas ---------- */
+function mostrar(id) {
+  $$(".vista").forEach((v) => (v.hidden = v.id !== id));
+}
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (t.hidden = true), 3200);
+}
+function limpiarSuscripciones() {
+  while (desuscribir.length) desuscribir.pop()();
+}
+
+const ERRORES = {
+  "auth/invalid-email": "Ese correo no parece válido.",
+  "auth/missing-password": "Escribe una contraseña.",
+  "auth/weak-password": "La contraseña debe tener al menos 6 caracteres.",
+  "auth/email-already-in-use": "Ya hay una cuenta con ese correo. Prueba a entrar.",
+  "auth/invalid-credential": "Correo o contraseña incorrectos.",
+  "auth/wrong-password": "Correo o contraseña incorrectos.",
+  "auth/user-not-found": "Correo o contraseña incorrectos.",
+  "auth/too-many-requests": "Demasiados intentos. Espera un poco y vuelve a probar.",
+  "auth/popup-closed-by-user": "Has cerrado la ventana de Google.",
+  "auth/network-request-failed": "Sin conexión. Revisa internet.",
+};
+const textoError = (e) => ERRORES[e?.code] || "Algo ha fallado. Inténtalo de nuevo.";
+
+/* ---------- Acceso ---------- */
+let modo = "entrar";
+$$(".pestana").forEach((b) =>
+  b.addEventListener("click", () => {
+    modo = b.dataset.modo;
+    $$(".pestana").forEach((x) => x.classList.toggle("activa", x === b));
+    $$(".solo-registro").forEach((x) => (x.hidden = modo !== "registro"));
+    $("#b-acceso").textContent = modo === "registro" ? "Crear cuenta" : "Entrar";
+    $("#f-acceso").clave.autocomplete = modo === "registro" ? "new-password" : "current-password";
+    $("#acceso-error").hidden = true;
+  })
+);
+
+$("#f-acceso").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  const err = $("#acceso-error");
+  err.hidden = true;
+  const email = f.email.value.trim();
+  const clave = f.clave.value;
+  const btn = $("#b-acceso");
+  btn.disabled = true;
+  try {
+    if (modo === "registro") {
+      const nombre = f.nombre.value.trim();
+      if (!nombre) throw { code: "x", message: "Escribe tu nombre." };
+      const cred = await createUserWithEmailAndPassword(auth, email, clave);
+      await updateProfile(cred.user, { displayName: nombre });
+      await sendEmailVerification(cred.user, { url: URL_VUELTA });
+      entrar(cred.user);
+    } else {
+      await signInWithEmailAndPassword(auth, email, clave);
+    }
+  } catch (e) {
+    err.textContent = e.message && e.code === "x" ? e.message : textoError(e);
+    err.hidden = false;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#b-olvido").addEventListener("click", async () => {
+  const email = $("#f-acceso").email.value.trim();
+  const err = $("#acceso-error");
+  if (!email) {
+    err.textContent = "Escribe tu correo arriba y vuelve a pulsar.";
+    err.hidden = false;
+    return;
+  }
+  try {
+    await sendPasswordResetEmail(auth, email, { url: URL_VUELTA });
+  } catch (e) { /* no revelamos si la cuenta existe */ }
+  toast("Si hay una cuenta con ese correo, te llegará un enlace para cambiar la contraseña.");
+});
+
+$("#b-google").addEventListener("click", async () => {
+  try {
+    await signInWithPopup(auth, new GoogleAuthProvider());
+  } catch (e) {
+    const err = $("#acceso-error");
+    err.textContent = textoError(e);
+    err.hidden = false;
+  }
+});
+
+$$("[data-salir]").forEach((b) => b.addEventListener("click", () => signOut(auth)));
+
+/* ---------- Verificación ---------- */
+$("#b-reenviar").addEventListener("click", async () => {
+  const m = $("#verif-msg");
+  try {
+    await sendEmailVerification(auth.currentUser, { url: URL_VUELTA });
+    m.textContent = "Te hemos enviado otro correo.";
+  } catch (e) {
+    m.textContent = e.code === "auth/too-many-requests" ? "Ya te hemos enviado varios. Espera unos minutos." : textoError(e);
+  }
+  m.hidden = false;
+});
+$("#b-ya-verificado").addEventListener("click", async () => {
+  await auth.currentUser.reload();
+  if (auth.currentUser.emailVerified) {
+    await auth.currentUser.getIdToken(true); // refresca el permiso con el correo ya verificado
+    entrar(auth.currentUser);
+  } else {
+    const m = $("#verif-msg");
+    m.textContent = "Todavía no consta como verificado. Abre el enlace del correo y vuelve a pulsar.";
+    m.hidden = false;
+  }
+});
+
+/* ---------- Flujo principal ---------- */
+onAuthStateChanged(auth, (u) => {
+  limpiarSuscripciones();
+  if (!u) {
+    yo = null;
+    soyAdmin = false;
+    mostrar("v-acceso");
+    return;
+  }
+  entrar(u);
+});
+
+async function entrar(u) {
+  yo = u;
+  if (!u.emailVerified) {
+    $("#verif-email").textContent = u.email;
+    $("#verif-msg").hidden = true;
+    mostrar("v-verificar");
+    return;
+  }
+  mostrar("v-cargando");
+  limpiarSuscripciones();
+
+  // ¿Es el administrador? Solo él puede leer la lista de usuarios.
+  try {
+    await getDocs(collection(db, "usuarios"));
+    soyAdmin = true;
+  } catch {
+    soyAdmin = false;
+  }
+
+  const ref = doc(db, "usuarios", u.uid);
+  let snap = await getDoc(ref);
+  if (!snap.exists()) {
+    await setDoc(ref, {
+      email: u.email,
+      nombre: u.displayName || u.email.split("@")[0],
+      estado: soyAdmin ? "aprobado" : "pendiente",
+      creado: serverTimestamp(),
+    });
+    snap = await getDoc(ref);
+  }
+
+  if (soyAdmin) return abrirApp();
+
+  // Escucha su ficha: en cuanto el admin le apruebe, entra solo.
+  desuscribir.push(
+    onSnapshot(ref, (s) => {
+      const estado = s.data()?.estado;
+      if (estado === "aprobado") {
+        if ($("#v-app").hidden) abrirApp();
+      } else {
+        limpiarDatos();
+        $("#pend-titulo").textContent = estado === "rechazado" ? "Acceso no concedido" : "Solicitud enviada";
+        $("#pend-texto").textContent =
+          estado === "rechazado"
+            ? "El administrador no ha dado acceso a esta cuenta. Si crees que es un error, contacta con él."
+            : "Tu correo está verificado. Ahora falta que el administrador te dé acceso. En cuanto lo haga, esta pantalla se abrirá sola.";
+        mostrar("v-pendiente");
+      }
+    })
+  );
+}
+
+let desRest = null;
+function limpiarDatos() {
+  if (desRest) { desRest(); desRest = null; }
+  restaurantes = [];
+}
+
+function abrirApp() {
+  mostrar("v-app");
+  const nombre = yo.displayName || yo.email;
+  $("#mi-nombre").textContent = nombre;
+  $("#mi-email").textContent = yo.email;
+  $("#mi-inicial").textContent = nombre.trim()[0]?.toUpperCase() || "?";
+  $("#b-admin").hidden = !soyAdmin;
+  iniciarMapa();
+  setTimeout(() => mapa.invalidateSize(), 50);
+
+  limpiarDatos();
+  desRest = onSnapshot(
+    collection(db, "restaurantes"),
+    (qs) => {
+      restaurantes = qs.docs.map((d) => ({ id: d.id, ...d.data() }));
+      pintar();
+      if (seleccionado && $("#d-ficha").open) abrirFicha(seleccionado);
+    },
+    (e) => toast("No se pudieron cargar los restaurantes.")
+  );
+  desuscribir.push(() => limpiarDatos());
+
+  if (soyAdmin) {
+    desuscribir.push(
+      onSnapshot(collection(db, "usuarios"), (qs) => {
+        usuarios = qs.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const n = usuarios.filter((x) => x.estado === "pendiente").length;
+        $("#n-pendientes").textContent = n;
+        $("#n-pendientes").hidden = !n;
+        if ($("#d-admin").open) pintarAdmin();
+      })
+    );
+  }
+}
+
+/* ---------- Menú ---------- */
+$("#b-menu").addEventListener("click", (e) => {
+  e.stopPropagation();
+  $("#menu").hidden = !$("#menu").hidden;
+});
+document.addEventListener("click", (e) => {
+  if (!$("#menu").contains(e.target)) $("#menu").hidden = true;
+});
+
+/* ---------- Utilidades de datos ---------- */
+function media(r) {
+  const v = Object.values(r.valoraciones || {}).map((x) => x.nota).filter((n) => n > 0);
+  return v.length ? { nota: v.reduce((a, b) => a + b, 0) / v.length, n: v.length } : { nota: 0, n: 0 };
+}
+const fmtNota = (n) => n.toLocaleString("es-ES", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const euros = (p) => (p ? "€".repeat(p) : "");
+function distanciaKm(a, b) {
+  const R = 6371, rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+const fmtKm = (km) => (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toLocaleString("es-ES", { maximumFractionDigits: 1 })} km`);
+
+/* ---------- Mapa ---------- */
+let mapa = null, capa = null;
+const marcadores = new Map();
+function iniciarMapa() {
+  if (mapa) return;
+  mapa = L.map("mapa", { zoomControl: true }).setView([40.2, -3.7], 6);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(mapa);
+  capa = L.featureGroup().addTo(mapa);
+  mapa._encuadrado = false;
+  if (navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition(
+      (p) => { miPosicion = { lat: p.coords.latitude, lng: p.coords.longitude }; pintar(); },
+      () => {},
+      { maximumAge: 600000, timeout: 8000 }
+    );
+  }
+}
+function icono(r, sel) {
+  const m = media(r);
+  return L.divIcon({
+    className: "",
+    html: `<div class="pin${sel ? " sel" : ""}"><span>${m.n ? fmtNota(m.nota) : "•"}</span></div>`,
+    iconSize: [30, 30],
+    iconAnchor: [15, 30],
+  });
+}
+
+/* ---------- Filtros y lista ---------- */
+["#q", "#f-cocina", "#f-nota", "#f-orden"].forEach((s) => $(s).addEventListener("input", pintar));
+
+function filtrados() {
+  const q = $("#q").value.trim().toLowerCase();
+  const coc = $("#f-cocina").value;
+  const min = +$("#f-nota").value;
+  let l = restaurantes.filter((r) => {
+    if (coc && (r.cocina || "").toLowerCase() !== coc) return false;
+    if (min && media(r).nota < min) return false;
+    if (q && !`${r.nombre} ${r.direccion} ${r.cocina}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const orden = $("#f-orden").value;
+  const cmp = {
+    nota: (a, b) => media(b).nota - media(a).nota || a.nombre.localeCompare(b.nombre, "es"),
+    reciente: (a, b) => (b.creado?.seconds || 0) - (a.creado?.seconds || 0),
+    nombre: (a, b) => a.nombre.localeCompare(b.nombre, "es"),
+    cerca: (a, b) => (miPosicion ? distanciaKm(miPosicion, a) - distanciaKm(miPosicion, b) : 0),
+  }[orden];
+  return l.sort(cmp);
+}
+
+function pintar() {
+  if (!mapa) return;
+  // Opciones de cocina
+  const sel = $("#f-cocina");
+  const actual = sel.value;
+  const cocinas = [...new Set(restaurantes.map((r) => (r.cocina || "").trim().toLowerCase()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "es"));
+  sel.innerHTML = `<option value="">Toda cocina</option>` + cocinas.map((c) => `<option value="${esc(c)}">${esc(c[0].toUpperCase() + c.slice(1))}</option>`).join("");
+  sel.value = cocinas.includes(actual) ? actual : "";
+  $("#cocinas").innerHTML = cocinas.map((c) => `<option value="${esc(c[0].toUpperCase() + c.slice(1))}">`).join("");
+
+  const l = filtrados();
+  $("#contador").textContent = restaurantes.length
+    ? `${l.length} de ${restaurantes.length} restaurante${restaurantes.length === 1 ? "" : "s"}`
+    : "";
+  $("#lista").innerHTML = l.length
+    ? l.map((r) => {
+        const m = media(r);
+        const dist = miPosicion ? ` · ${fmtKm(distanciaKm(miPosicion, r))}` : "";
+        return `<li class="item${seleccionado === r.id ? " sel" : ""}" data-id="${r.id}">
+          <div class="item-cab"><h3>${esc(r.nombre)}</h3>
+          <span class="nota">${m.n ? `★ ${fmtNota(m.nota)} <small>(${m.n})</small>` : `<small>sin nota</small>`}</span></div>
+          <div class="meta">${esc([r.cocina, euros(r.precio)].filter(Boolean).join(" · "))}${dist}</div>
+          <div class="meta">${esc(r.direccion || "")}</div></li>`;
+      }).join("")
+    : `<li class="vacio">${restaurantes.length ? "Ningún restaurante coincide con los filtros." : "Todavía no hay restaurantes.<br>Pulsa <strong>+ Añadir</strong> para poner el primero."}</li>`;
+
+  // Marcadores
+  const ids = new Set(l.map((r) => r.id));
+  for (const [id, mk] of marcadores) if (!ids.has(id)) { capa.removeLayer(mk); marcadores.delete(id); }
+  for (const r of l) {
+    let mk = marcadores.get(r.id);
+    if (!mk) {
+      mk = L.marker([r.lat, r.lng]).on("click", () => abrirFicha(r.id));
+      marcadores.set(r.id, mk);
+      capa.addLayer(mk);
+    }
+    mk.setLatLng([r.lat, r.lng]).setIcon(icono(r, seleccionado === r.id));
+    mk.bindTooltip(r.nombre, { direction: "top", offset: [0, -28] });
+  }
+  if (!mapa._encuadrado && l.length) {
+    mapa.fitBounds(capa.getBounds(), { padding: [40, 40], maxZoom: 15 });
+    mapa._encuadrado = true;
+  }
+}
+
+$("#lista").addEventListener("click", (e) => {
+  const li = e.target.closest(".item");
+  if (!li) return;
+  const r = restaurantes.find((x) => x.id === li.dataset.id);
+  if (r) mapa.setView([r.lat, r.lng], Math.max(mapa.getZoom(), 15));
+  abrirFicha(li.dataset.id);
+});
+
+/* ---------- Ficha ---------- */
+function abrirFicha(id) {
+  const r = restaurantes.find((x) => x.id === id);
+  if (!r) { $("#d-ficha").close(); return; }
+  seleccionado = id;
+  pintar();
+  const m = media(r);
+  const mia = (r.valoraciones || {})[yo.uid];
+  const puedoEditar = r.autorUid === yo.uid || soyAdmin;
+  const contacto = (r.contacto || "").trim();
+  const enlaceContacto = /^https?:\/\//i.test(contacto)
+    ? `<a href="${esc(contacto)}" target="_blank" rel="noopener">${esc(contacto.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, ""))}</a>`
+    : /^[+\d][\d\s-]{6,}$/.test(contacto) ? `<a href="tel:${esc(contacto.replace(/\s/g, ""))}">${esc(contacto)}</a>` : esc(contacto);
+  const opiniones = Object.entries(r.valoraciones || {}).sort((a, b) => (b[1].fecha?.seconds || 0) - (a[1].fecha?.seconds || 0));
+
+  $("#ficha").innerHTML = `
+    <div class="ficha-cab"><div>
+      <h2>${esc(r.nombre)}</h2>
+      <div class="nota">${m.n ? `★ ${fmtNota(m.nota)} <small>· ${m.n} valoraci${m.n === 1 ? "ón" : "ones"}</small>` : `<small>Aún sin valoraciones</small>`}</div>
+    </div><button class="cerrar-x" data-cerrar aria-label="Cerrar">×</button></div>
+    <div class="chips">
+      ${r.cocina ? `<span class="chip">${esc(r.cocina)}</span>` : ""}
+      ${r.precio ? `<span class="chip">${euros(r.precio)}</span>` : ""}
+      ${miPosicion ? `<span class="chip">a ${fmtKm(distanciaKm(miPosicion, r))}</span>` : ""}
+    </div>
+    ${r.direccion ? `<p class="pequeno">📍 ${esc(r.direccion)}</p>` : ""}
+    ${contacto ? `<p class="pequeno">🔗 ${enlaceContacto}</p>` : ""}
+    <p class="pequeno tenue">Añadido por ${esc(r.autorNombre || "alguien")}</p>
+    <div class="acciones" style="justify-content:flex-start">
+      <a class="btn pequeno" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${r.lat},${r.lng}">Cómo llegar</a>
+      ${puedoEditar ? `<button class="btn pequeno" id="b-editar">Editar</button><button class="btn pequeno peligro" id="b-borrar">Borrar</button>` : ""}
+    </div>
+    <fieldset style="margin-top:1rem">
+      <legend>${mia ? "Tu valoración" : "Valóralo tú"}</legend>
+      <div class="estrellas-input" id="mi-nota"></div>
+      <textarea id="mi-coment" rows="2" maxlength="600" placeholder="Comentario (opcional)">${esc(mia?.comentario || "")}</textarea>
+      <div class="acciones" style="margin-top:.5rem">
+        ${mia ? `<button class="btn pequeno" id="b-quitar-val">Quitar mi valoración</button>` : ""}
+        <button class="btn primario pequeno" id="b-guardar-val">Guardar valoración</button>
+      </div>
+    </fieldset>
+    ${opiniones.length ? `<ul class="opiniones">${opiniones.map(([uid, v]) => `
+      <li><div class="item-cab"><span class="quien">${esc(v.nombre || "Alguien")}${uid === yo.uid ? " (tú)" : ""}</span>
+      <span class="nota">${"★".repeat(v.nota)}<small>${"★".repeat(5 - v.nota).replace(/★/g, "☆")}</small></span></div>
+      ${v.comentario ? `<p>${esc(v.comentario)}</p>` : ""}</li>`).join("")}</ul>` : ""}
+  `;
+  const estrellas = crearEstrellas($("#mi-nota"), mia?.nota || 0);
+  $("#b-guardar-val").onclick = async () => {
+    if (!estrellas.valor()) return toast("Elige de 1 a 5 estrellas.");
+    try {
+      await updateDoc(doc(db, "restaurantes", r.id), {
+        [`valoraciones.${yo.uid}`]: {
+          nota: estrellas.valor(),
+          comentario: $("#mi-coment").value.trim(),
+          nombre: yo.displayName || yo.email.split("@")[0],
+          fecha: serverTimestamp(),
+        },
+      });
+      toast("Valoración guardada.");
+    } catch { toast("No se pudo guardar la valoración."); }
+  };
+  if (mia) $("#b-quitar-val").onclick = async () => {
+    try {
+      await updateDoc(doc(db, "restaurantes", r.id), { [`valoraciones.${yo.uid}`]: deleteField() });
+      toast("Valoración quitada.");
+    } catch { toast("No se pudo quitar."); }
+  };
+  if (puedoEditar) {
+    $("#b-editar").onclick = () => { $("#d-ficha").close(); abrirEditor(r); };
+    $("#b-borrar").onclick = async (e) => {
+      const b = e.currentTarget;
+      if (b.dataset.confirmar !== "1") { b.dataset.confirmar = "1"; b.textContent = "¿Seguro? Pulsa otra vez"; return; }
+      try {
+        await deleteDoc(doc(db, "restaurantes", r.id));
+        $("#d-ficha").close();
+        seleccionado = null;
+        toast("Restaurante borrado.");
+      } catch { toast("No se pudo borrar."); }
+    };
+  }
+  if (!$("#d-ficha").open) $("#d-ficha").showModal();
+}
+$("#d-ficha").addEventListener("close", () => { seleccionado = null; pintar(); });
+
+function crearEstrellas(cont, inicial) {
+  let v = inicial;
+  cont.innerHTML = [1, 2, 3, 4, 5].map((i) => `<button type="button" data-v="${i}" aria-label="${i} estrella${i > 1 ? "s" : ""}">★</button>`).join("");
+  const refrescar = () => $$("button", cont).forEach((b) => b.classList.toggle("on", +b.dataset.v <= v));
+  cont.onclick = (e) => { const b = e.target.closest("button"); if (b) { v = +b.dataset.v === v ? 0 : +b.dataset.v; refrescar(); } };
+  refrescar();
+  return { valor: () => v };
+}
+
+/* ---------- Alta / edición ---------- */
+let editando = null, mapaEd = null, pinEd = null, ubic = null, estrellasEd = null;
+
+$("#b-nuevo").addEventListener("click", () => abrirEditor(null));
+
+function ponerUbicacion(lat, lng, centrar = true) {
+  ubic = { lat, lng };
+  if (!pinEd) {
+    pinEd = L.marker([lat, lng], { draggable: true }).addTo(mapaEd);
+    pinEd.on("dragend", () => { const p = pinEd.getLatLng(); ubic = { lat: p.lat, lng: p.lng }; direccionInversa(p.lat, p.lng); });
+  } else pinEd.setLatLng([lat, lng]);
+  if (centrar) mapaEd.setView([lat, lng], 17);
+}
+
+function abrirEditor(r) {
+  editando = r;
+  const f = $("#f-rest");
+  f.reset();
+  $("#ed-error").hidden = true;
+  $("#ed-resultados").hidden = true;
+  $("#ed-titulo").textContent = r ? "Editar restaurante" : "Añadir restaurante";
+  $("#ed-valoracion").hidden = !!r; // al editar, la valoración se cambia desde la ficha
+  f.nombre.value = r?.nombre || "";
+  f.direccion.value = r?.direccion || "";
+  f.cocina.value = r?.cocina || "";
+  f.precio.value = r?.precio || 0;
+  f.contacto.value = r?.contacto || "";
+  estrellasEd = crearEstrellas($(".estrellas-input", f), 0);
+  $("#d-editar").showModal();
+
+  if (!mapaEd) {
+    mapaEd = L.map("mapa-ed").setView(mapa.getCenter(), mapa.getZoom());
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap" }).addTo(mapaEd);
+    mapaEd.on("click", (e) => { ponerUbicacion(e.latlng.lat, e.latlng.lng, false); direccionInversa(e.latlng.lat, e.latlng.lng); });
+  }
+  if (pinEd) { mapaEd.removeLayer(pinEd); pinEd = null; }
+  ubic = null;
+  setTimeout(() => {
+    mapaEd.invalidateSize();
+    if (r) ponerUbicacion(r.lat, r.lng);
+    else mapaEd.setView(mapa.getCenter(), Math.min(mapa.getZoom(), 15));
+  }, 60);
+  $("#ed-buscar").value = "";
+}
+
+// Búsqueda de direcciones con Nominatim (OpenStreetMap)
+async function nominatim(params) {
+  const u = new URL("https://nominatim.openstreetmap.org/" + params.ruta);
+  Object.entries({ format: "jsonv2", "accept-language": "es", ...params.q }).forEach(([k, v]) => u.searchParams.set(k, v));
+  const res = await fetch(u);
+  if (!res.ok) throw new Error("nominatim");
+  return res.json();
+}
+async function buscarDireccion() {
+  const q = $("#ed-buscar").value.trim();
+  if (!q) return;
+  const ul = $("#ed-resultados");
+  ul.hidden = false;
+  ul.innerHTML = `<li class="tenue">Buscando…</li>`;
+  try {
+    const c = mapaEd.getCenter();
+    const res = await nominatim({ ruta: "search", q: { q, limit: 6, viewbox: `${c.lng - 1},${c.lat + 1},${c.lng + 1},${c.lat - 1}` } });
+    ul.innerHTML = res.length
+      ? res.map((x, i) => `<li data-i="${i}">${esc(x.display_name)}</li>`).join("")
+      : `<li class="tenue">Sin resultados. Prueba con calle y municipio, o marca el sitio en el mapa.</li>`;
+    ul.onclick = (e) => {
+      const li = e.target.closest("li[data-i]");
+      if (!li) return;
+      const x = res[+li.dataset.i];
+      ponerUbicacion(+x.lat, +x.lon);
+      const f = $("#f-rest");
+      f.direccion.value = x.display_name.split(",").slice(0, 4).join(",").trim();
+      if (!f.nombre.value && x.name) f.nombre.value = x.name;
+      ul.hidden = true;
+    };
+  } catch {
+    ul.innerHTML = `<li class="tenue">No se pudo buscar ahora. Marca el sitio en el mapa.</li>`;
+  }
+}
+async function direccionInversa(lat, lng) {
+  try {
+    const x = await nominatim({ ruta: "reverse", q: { lat, lon: lng, zoom: 18 } });
+    if (x?.display_name) $("#f-rest").direccion.value = x.display_name.split(",").slice(0, 4).join(",").trim();
+  } catch {}
+}
+$("#b-buscar-dir").addEventListener("click", buscarDireccion);
+$("#ed-buscar").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); buscarDireccion(); } });
+$("#b-mi-ubic").addEventListener("click", () => {
+  if (!navigator.geolocation) return toast("Tu navegador no permite la ubicación.");
+  navigator.geolocation.getCurrentPosition(
+    (p) => { ponerUbicacion(p.coords.latitude, p.coords.longitude); direccionInversa(p.coords.latitude, p.coords.longitude); },
+    () => toast("No se pudo obtener tu ubicación."),
+    { enableHighAccuracy: true, timeout: 10000 }
+  );
+});
+
+$("#f-rest").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target;
+  const err = $("#ed-error");
+  err.hidden = true;
+  const nombre = f.nombre.value.trim();
+  if (!nombre) { err.textContent = "Ponle nombre."; err.hidden = false; return; }
+  if (!ubic) { err.textContent = "Falta la ubicación: busca la dirección o pulsa en el mapa."; err.hidden = false; return; }
+  const datos = {
+    nombre,
+    direccion: f.direccion.value.trim(),
+    cocina: f.cocina.value.trim(),
+    precio: +f.precio.value,
+    contacto: f.contacto.value.trim(),
+    lat: ubic.lat,
+    lng: ubic.lng,
+  };
+  const btn = $("#b-guardar");
+  btn.disabled = true;
+  try {
+    if (editando) {
+      await updateDoc(doc(db, "restaurantes", editando.id), datos);
+      toast("Cambios guardados.");
+    } else {
+      const val = {};
+      if (estrellasEd.valor()) {
+        val[yo.uid] = {
+          nota: estrellasEd.valor(),
+          comentario: f.comentario.value.trim(),
+          nombre: yo.displayName || yo.email.split("@")[0],
+          fecha: serverTimestamp(),
+        };
+      }
+      const ref = await addDoc(collection(db, "restaurantes"), {
+        ...datos,
+        autorUid: yo.uid,
+        autorNombre: yo.displayName || yo.email.split("@")[0],
+        creado: serverTimestamp(),
+        valoraciones: val,
+      });
+      mapa.setView([ubic.lat, ubic.lng], 16);
+      toast("Restaurante añadido.");
+      seleccionado = ref.id;
+    }
+    $("#d-editar").close();
+  } catch (e) {
+    err.textContent = "No se pudo guardar. Revisa los datos e inténtalo de nuevo.";
+    err.hidden = false;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* ---------- Administración ---------- */
+let usuarios = [];
+$("#b-admin").addEventListener("click", () => { pintarAdmin(); $("#d-admin").showModal(); });
+
+function pintarAdmin() {
+  const orden = { pendiente: 0, aprobado: 1, rechazado: 2 };
+  const l = [...usuarios].sort((a, b) => orden[a.estado] - orden[b.estado] || (b.creado?.seconds || 0) - (a.creado?.seconds || 0));
+  $("#admin-lista").innerHTML = l.length
+    ? l.map((u) => `
+      <div class="solicitud" data-id="${u.id}">
+        <div class="datos"><strong>${esc(u.nombre)}${u.id === yo.uid ? " (tú)" : ""}</strong>
+          <span class="tenue pequeno">${esc(u.email)}</span>
+          <span class="estado ${u.estado}">${{ pendiente: "Pendiente", aprobado: "Con acceso", rechazado: "Rechazado" }[u.estado] || esc(u.estado)}</span>
+        </div>
+        ${u.id === yo.uid ? "" : `<div class="fila">
+          ${u.estado !== "aprobado" ? `<button class="btn pequeno ok" data-accion="aprobado">Dar acceso</button>` : ""}
+          ${u.estado === "pendiente" ? `<button class="btn pequeno peligro" data-accion="rechazado">Rechazar</button>` : ""}
+          ${u.estado === "aprobado" ? `<button class="btn pequeno peligro" data-accion="rechazado">Quitar acceso</button>` : ""}
+        </div>`}
+      </div>`).join("")
+    : `<p class="vacio">No hay solicitudes todavía.</p>`;
+}
+$("#admin-lista").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-accion]");
+  if (!b) return;
+  const id = b.closest(".solicitud").dataset.id;
+  b.disabled = true;
+  try {
+    await updateDoc(doc(db, "usuarios", id), { estado: b.dataset.accion });
+    toast(b.dataset.accion === "aprobado" ? "Acceso concedido." : "Hecho.");
+  } catch { toast("No se pudo cambiar."); b.disabled = false; }
+});
+
+/* ---------- Cerrar diálogos ---------- */
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-cerrar]")) e.target.closest("dialog")?.close();
+});
+$$("dialog").forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
