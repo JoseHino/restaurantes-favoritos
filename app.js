@@ -260,14 +260,21 @@ async function prepararAcceso(u) {
   );
 }
 
-// Avisa por correo al administrador (Google Apps Script en su cuenta). Si falla, no pasa nada:
+// Avisa por correo al administrador (FormSubmit). Si falla, no pasa nada:
 // la solicitud ya está guardada y se ve en «Solicitudes».
 function avisarSolicitud(nombre, email) {
   if (!AVISO_URL) return;
   fetch(AVISO_URL, {
     method: "POST",
-    mode: "no-cors",
-    body: JSON.stringify({ nombre, email, app: URL_VUELTA }),
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      _subject: `Restaurantes favoritos: ${nombre} pide acceso`,
+      _template: "box",
+      _captcha: "false",
+      nombre,
+      correo: email,
+      que_hacer: `Abre la app (${URL_VUELTA}) y pulsa Solicitudes para darle acceso o rechazarlo.`,
+    }),
   }).catch(() => {});
 }
 
