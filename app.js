@@ -398,9 +398,29 @@ $("#lista").addEventListener("click", (e) => {
   const li = e.target.closest(".item");
   if (!li) return;
   const r = restaurantes.find((x) => x.id === li.dataset.id);
+  if (esMovil()) ponerLista(false);   // en el móvil, volver al mapa
   if (r) mapa.setView([r.lat, r.lng], Math.max(mapa.getZoom(), 15));
   abrirFicha(li.dataset.id);
 });
+
+/* ---------- Mostrar / ocultar la lista (más mapa) ---------- */
+const esMovil = () => matchMedia("(max-width: 760px)").matches;
+function listaVisible() {
+  const app = $("#v-app");
+  return esMovil() ? app.classList.contains("lista-movil") : !app.classList.contains("lista-oculta");
+}
+function ponerLista(ver) {
+  const app = $("#v-app");
+  if (esMovil()) app.classList.toggle("lista-movil", ver);
+  else app.classList.toggle("lista-oculta", !ver);
+  const b = $("#b-lista");
+  b.textContent = ver ? "🗺️ Mapa" : "☰ Lista";
+  b.setAttribute("aria-pressed", String(ver));
+  if (mapa) setTimeout(() => mapa.invalidateSize(), 50);
+}
+$("#b-lista").addEventListener("click", () => ponerLista(!listaVisible()));
+matchMedia("(max-width: 760px)").addEventListener("change", () => ponerLista(!esMovil()));
+ponerLista(!esMovil());
 
 /* ---------- Ficha ---------- */
 let fichaAbierta = null;   // id del restaurante cuya ficha está abierta
