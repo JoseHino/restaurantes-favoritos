@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
-<link rel="stylesheet" href="styles.css?v=2">
+<link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
 
@@ -90,7 +90,7 @@
     <div class="marca"><span>🍽️</span> Restaurantes favoritos</div>
     <div class="barra-acciones">
       <button class="btn pequeno" id="b-admin" hidden>Solicitudes <span class="insignia" id="n-pendientes" hidden></span></button>
-      <button class="btn primario pequeno" id="b-nuevo">+ Añadir</button>
+      <button class="btn pequeno" id="b-nuevo">+ Añadir</button>
       <button class="btn pequeno sin-borde" id="b-menu" aria-label="Mi cuenta"><span id="mi-inicial" class="avatar"></span></button>
     </div>
     <div class="menu" id="menu" hidden>
@@ -122,7 +122,11 @@
       <p id="contador" class="tenue pequeno contador"></p>
       <ul id="lista" class="lista"></ul>
     </aside>
-    <div id="mapa" class="mapa" aria-label="Mapa de restaurantes"></div>
+    <div class="mapa-caja">
+      <div id="mapa" class="mapa" aria-label="Mapa de restaurantes"></div>
+      <button class="btn redondo" id="b-centrar" aria-label="Centrar en mi posición" title="Centrar en mi posición">◎</button>
+      <button class="btn primario fab" id="b-aqui">📍 Estoy aquí: guardar este sitio</button>
+    </div>
   </div>
 </section>
 
@@ -189,6 +193,6 @@
 <div id="toast" class="toast" hidden></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-<script type="module" src="app.js?v=2"></script>
+<script type="module" src="app.js?v=3"></script>
 </body>
 </html>

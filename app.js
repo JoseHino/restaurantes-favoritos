@@ -310,7 +310,7 @@ function iniciarMapa() {
   mapa._encuadrado = false;
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(
-      (p) => { miPosicion = { lat: p.coords.latitude, lng: p.coords.longitude }; pintar(); },
+      (p) => { miPosicion = { lat: p.coords.latitude, lng: p.coords.longitude }; pintarMiPosicion(miPosicion.lat, miPosicion.lng, p.coords.accuracy); pintar(); },
       () => {},
       { maximumAge: 600000, timeout: 8000 }
     );
@@ -582,13 +582,140 @@ async function direccionInversa(lat, lng) {
 }
 $("#b-buscar-dir").addEventListener("click", buscarDireccion);
 $("#ed-buscar").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); buscarDireccion(); } });
-$("#b-mi-ubic").addEventListener("click", () => {
-  if (!navigator.geolocation) return toast("Tu navegador no permite la ubicación.");
-  navigator.geolocation.getCurrentPosition(
-    (p) => { ponerUbicacion(p.coords.latitude, p.coords.longitude); direccionInversa(p.coords.latitude, p.coords.longitude); },
-    () => toast("No se pudo obtener tu ubicación."),
-    { enableHighAccuracy: true, timeout: 10000 }
-  );
+$("#b-mi-ubic").addEventListener("click", () => estoyAqui());
+$("#b-aqui").addEventListener("click", () => { abrirEditor(null); estoyAqui(); });
+
+/* ---------- "Estoy aquí": ubicación + locales de alrededor ---------- */
+function obtenerPosicion() {
+  return new Promise((ok, mal) => {
+    if (!navigator.geolocation) return mal({ code: -1 });
+    navigator.geolocation.getCurrentPosition(ok, mal, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+  });
+}
+
+async function estoyAqui() {
+  const ul = $("#ed-resultados");
+  ul.hidden = false;
+  ul.onclick = null;
+  ul.innerHTML = `<li class="tenue">📍 Buscando dónde estás…</li>`;
+  let p;
+  try {
+    p = await obtenerPosicion();
+  } catch (e) {
+    ul.innerHTML = `<li class="tenue">${
+      e.code === 1
+        ? "No has dado permiso de ubicación. Actívalo en el candado de la barra de direcciones (o en Ajustes del móvil) y vuelve a pulsar."
+        : "No se pudo obtener tu ubicación. Busca la dirección o marca el sitio en el mapa."
+    }</li>`;
+    return;
+  }
+  const lat = p.coords.latitude, lng = p.coords.longitude, prec = Math.round(p.coords.accuracy);
+  miPosicion = { lat, lng };
+  pintarMiPosicion(lat, lng, prec);
+  ponerUbicacion(lat, lng);
+  direccionInversa(lat, lng);
+  ul.innerHTML = `<li class="tenue">Buscando restaurantes a tu alrededor…</li>`;
+
+  let locales = [];
+  try {
+    locales = await localesCercanos(lat, lng, Math.min(Math.max(prec + 40, 80), 250));
+  } catch {}
+  const f = $("#f-rest");
+  const cab = `<li class="tenue pequeno cab-res">Precisión del GPS: ±${prec} m. ¿En cuál estás?</li>`;
+  const otro = `<li data-otro="1"><strong>Ninguno de estos</strong> · escribo el nombre yo (ya tienes la ubicación puesta)</li>`;
+  ul.innerHTML = cab + locales.map((x, i) => {
+    const ya = guardadoCerca(x);
+    return `<li data-i="${i}"><strong>${esc(x.nombre)}</strong>
+      <span class="tenue"> · ${fmtKm(x.dist / 1000)}${x.cocina ? " · " + esc(x.cocina) : ""}</span>
+      ${ya ? `<span class="estado aprobado">Ya guardado</span>` : ""}</li>`;
+  }).join("") + otro;
+  if (!locales.length) ul.innerHTML = `<li class="tenue pequeno cab-res">No encuentro locales con nombre a tu alrededor (±${prec} m). La ubicación ya está puesta: escribe el nombre.</li>`;
+  ul.onclick = (e) => {
+    const li = e.target.closest("li[data-i], li[data-otro]");
+    if (!li) return;
+    ul.hidden = true;
+    if (li.dataset.otro) { f.nombre.focus(); return; }
+    const x = locales[+li.dataset.i];
+    const ya = guardadoCerca(x);
+    if (ya) { $("#d-editar").close(); abrirFicha(ya.id); return; }
+    ponerUbicacion(x.lat, x.lng);
+    f.nombre.value = x.nombre;
+    if (x.cocina) f.cocina.value = x.cocina;
+    if (x.contacto) f.contacto.value = x.contacto;
+    if (x.direccion) f.direccion.value = x.direccion;
+    else direccionInversa(x.lat, x.lng);
+  };
+}
+
+// Restaurante ya guardado a menos de 40 m con nombre parecido
+function guardadoCerca(x) {
+  const n = (s) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]/g, "");
+  return restaurantes.find((r) => distanciaKm(r, x) < 0.04 && (n(r.nombre).includes(n(x.nombre)) || n(x.nombre).includes(n(r.nombre))));
+}
+
+const COCINAS = {
+  spanish: "Española", tapas: "Tapas", mediterranean: "Mediterránea", seafood: "Marisco", fish: "Pescado",
+  italian: "Italiana", pizza: "Pizzería", japanese: "Japonesa", sushi: "Sushi", chinese: "China", asian: "Asiática",
+  indian: "India", thai: "Tailandesa", mexican: "Mexicana", american: "Americana", burger: "Hamburguesas",
+  steak_house: "Carnes", grill: "Brasa", french: "Francesa", greek: "Griega", turkish: "Turca", kebab: "Kebab",
+  lebanese: "Libanesa", moroccan: "Marroquí", argentinian: "Argentina", peruvian: "Peruana", vegetarian: "Vegetariana",
+  vegan: "Vegana", regional: "Regional", andalusian: "Andaluza", basque: "Vasca", galician: "Gallega",
+  coffee_shop: "Cafetería", breakfast: "Desayunos", ice_cream: "Heladería", sandwich: "Bocadillos", chicken: "Pollo",
+};
+const TIPOS = { cafe: "Cafetería", bar: "Bar", pub: "Pub", fast_food: "Comida rápida", ice_cream: "Heladería", biergarten: "Cervecería" };
+
+async function localesCercanos(lat, lng, radio) {
+  const q = `[out:json][timeout:12];nwr(around:${radio},${lat},${lng})["amenity"~"^(restaurant|cafe|bar|pub|fast_food|ice_cream|biergarten|food_court)$"]["name"];out center tags 40;`;
+  const servidores = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
+  let datos = null;
+  for (const s of servidores) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 12000);
+      const r = await fetch(s, { method: "POST", body: new URLSearchParams({ data: q }), signal: ctrl.signal });
+      clearTimeout(t);
+      if (r.ok) { datos = await r.json(); break; }
+    } catch {}
+  }
+  if (!datos) throw new Error("overpass");
+  return datos.elements.map((el) => {
+    const t = el.tags || {};
+    const la = el.lat ?? el.center?.lat, lo = el.lon ?? el.center?.lon;
+    const coc = (t.cuisine || "").split(/[;,]/).map((c) => COCINAS[c.trim()] || "").filter(Boolean)[0] || TIPOS[t.amenity] || "";
+    const calle = [t["addr:street"], t["addr:housenumber"]].filter(Boolean).join(", ");
+    return {
+      nombre: t.name,
+      lat: la, lng: lo,
+      cocina: coc,
+      contacto: t.website || t["contact:website"] || t.phone || t["contact:phone"] || "",
+      direccion: [calle, t["addr:city"]].filter(Boolean).join(", "),
+      dist: distanciaKm({ lat, lng }, { lat: la, lng: lo }) * 1000,
+    };
+  }).filter((x) => x.lat != null).sort((a, b) => a.dist - b.dist).slice(0, 12);
+}
+
+/* ---------- Mi posición en el mapa principal ---------- */
+let miPunto = null, miCirculo = null;
+function pintarMiPosicion(lat, lng, prec) {
+  if (!mapa) return;
+  if (!miPunto) {
+    miCirculo = L.circle([lat, lng], { radius: prec || 30, color: "#1a73e8", weight: 1, fillOpacity: .12 }).addTo(mapa);
+    miPunto = L.circleMarker([lat, lng], { radius: 7, color: "#fff", weight: 2, fillColor: "#1a73e8", fillOpacity: 1 }).addTo(mapa).bindTooltip("Estás aquí");
+  } else {
+    miPunto.setLatLng([lat, lng]);
+    miCirculo.setLatLng([lat, lng]).setRadius(prec || 30);
+  }
+}
+$("#b-centrar").addEventListener("click", async () => {
+  try {
+    const p = await obtenerPosicion();
+    miPosicion = { lat: p.coords.latitude, lng: p.coords.longitude };
+    pintarMiPosicion(miPosicion.lat, miPosicion.lng, p.coords.accuracy);
+    mapa.setView([miPosicion.lat, miPosicion.lng], 16);
+    pintar();
+  } catch (e) {
+    toast(e.code === 1 ? "Activa el permiso de ubicación para este sitio." : "No se pudo obtener tu ubicación.");
+  }
 });
 
 $("#f-rest").addEventListener("submit", async (ev) => {

@@ -101,7 +101,12 @@ legend { font-size: .85rem; font-weight: 600; color: var(--tenue); padding: 0 .3
 .nota { color: var(--oro); font-weight: 700; white-space: nowrap; font-size: .9rem; }
 .nota small { color: var(--tenue); font-weight: 500; }
 .vacio { text-align: center; color: var(--tenue); padding: 2rem 1rem; }
+.mapa-caja { flex: 1; position: relative; min-height: 0; display: flex; }
 .mapa { flex: 1; min-height: 0; }
+.fab { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 900; padding: .8rem 1.3rem; box-shadow: 0 6px 18px rgba(194,80,46,.35); white-space: nowrap; }
+.redondo { position: absolute; right: 12px; bottom: 24px; z-index: 900; width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 1.3rem; box-shadow: var(--sombra); }
+.resultados .cab-res { cursor: default; background: var(--fondo); }
+.resultados .estado { margin-left: .3rem; }
 
 /* Marcadores */
 .pin { background: var(--acento); color: #fff; border: 2px solid #fff; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); width: 30px; height: 30px; display: grid; place-items: center; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
@@ -146,7 +151,8 @@ legend { font-size: .85rem; font-weight: 600; color: var(--tenue); padding: 0 .3
 @media (max-width: 760px) {
   .cuerpo { flex-direction: column-reverse; }
   .lateral { width: 100%; height: 52%; border-right: none; border-top: 1px solid var(--linea); }
-  .mapa { flex: 1; }
+  .mapa-caja { flex: 1; }
+  .fab { bottom: 14px; font-size: .95rem; }
   .marca { font-size: 1rem; }
   #b-nuevo { padding: .4rem .7rem; }
   .dialogo { padding: 18px; }
