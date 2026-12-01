@@ -231,3 +231,50 @@ legend { font-size: .85rem; font-weight: 600; color: var(--tenue); padding: 0 .3
   .txt-largo { display: none; }
   .txt-corto { display: inline; }
 }
+
+/* Filtro Todos / Probados / Por probar / Quiero ir */
+.segmentos { display: flex; flex-wrap: wrap; gap: 4px; }
+.seg { flex: 0 0 auto; font: inherit; font-size: .85rem; font-weight: 600; color: var(--tenue); background: var(--papel); border: 1px solid var(--linea); border-radius: 999px; padding: .35rem .75rem; cursor: pointer; white-space: nowrap; }
+.seg.activo { background: var(--tinta); border-color: var(--tinta); color: #fff; }
+
+/* Por probar y «Quiero ir» */
+.azul { color: #2B6CB0; }
+.pin.por-probar { background: #2B6CB0; }
+.pin.por-probar span { font-size: .8rem; }
+.pin.quiero { box-shadow: 0 0 0 3px #F2C94C, 0 2px 6px rgba(0,0,0,.3); }
+.pin.sel { background: var(--tinta); }
+.etiqueta { display: inline-block; font-size: .75rem; font-weight: 600; border-radius: 999px; padding: .05rem .5rem; white-space: nowrap; }
+.etiqueta.por-probar { background: #E3EEFA; color: #2B6CB0; }
+.etiqueta.quiero { background: #FFF3D6; color: #8A5A00; }
+.quiero-fila { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-top: .7rem; }
+#b-quiero.activo { background: #FFF3D6; border-color: #F2C94C; color: #8A5A00; }
+
+/* Botones para ir (ficha y tarjeta) */
+.botones-ir, .tm-acciones { display: flex; flex-wrap: wrap; gap: .4rem; margin: .5rem 0 .3rem; }
+.btn.accion { text-decoration: none; }
+
+/* Tarjeta sobre el mapa */
+.tarjeta-mapa {
+  position: absolute; z-index: 950; left: 50%; transform: translateX(-50%);
+  bottom: calc(16px + env(safe-area-inset-bottom)); width: min(440px, calc(100% - 24px));
+  background: var(--papel); border: 1px solid var(--linea); border-radius: 18px; box-shadow: 0 10px 30px rgba(42,36,32,.22);
+  padding: 12px 12px 8px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tarjeta-mapa:not([hidden]) { animation: subir .18s ease-out; }
+  @keyframes subir { from { transform: translate(-50%, 14px); opacity: 0; } }
+}
+.tm-cerrar { position: absolute; top: 4px; right: 8px; z-index: 1; padding: .2rem .35rem; }
+.tm-cuerpo { display: flex; gap: .75rem; cursor: pointer; padding-right: 1.6rem; -webkit-user-select: none; user-select: none; }
+.tm-foto { flex: 0 0 72px; height: 72px; border-radius: 12px; overflow: hidden; background: var(--acento-suave); display: grid; place-items: center; font-size: 1.8rem; }
+.tm-foto img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tm-datos { min-width: 0; }
+.tm-datos h3 { margin: .1rem 0 .25rem; font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tm-datos .meta { font-size: .85rem; margin-top: .15rem; }
+/* Tarjeta: botones en rejilla, icono encima y texto debajo (como Google Maps); siempre caben todos */
+.tm-acciones { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin: .65rem 0 .2rem; }
+.tm-acciones .btn { flex-direction: column; gap: .1rem; padding: .45rem .2rem; border-radius: 12px; font-size: .78rem; min-width: 0; }
+.tm-acciones .btn .ico { font-size: 1.15rem; line-height: 1; }
+.botones-ir .ico { line-height: 1; }
+.filtros .fila { flex-wrap: wrap; }
+.filtros .fila > select { flex: 1 1 40%; min-width: 0; }

@@ -2,15 +2,21 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/12.6.0/firebas
 import {
   getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword,
   sendEmailVerification, sendPasswordResetEmail, updateProfile, signOut,
-  GoogleAuthProvider, signInWithPopup
+  GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs,
-  onSnapshot, serverTimestamp, deleteField, writeBatch
+  onSnapshot, serverTimestamp, deleteField, writeBatch, query, orderBy, limit
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js";
-import { firebaseConfig } from "./firebase-config.js";
+import { firebaseConfig, AVISO_URL } from "./firebase-config.js";
 
-const app = initializeApp(firebaseConfig);
+// En la app instalada, el inicio de sesión con Google va por redirección y Safari (iPhone) solo la deja
+// terminar si las páginas de acceso están en el mismo dominio que la app: se sirven copiadas en
+// josehino.github.io/__/auth/ (repo JoseHino/josehino.github.io).
+const instalada = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const app = initializeApp(
+  instalada && location.hostname === "josehino.github.io" ? { ...firebaseConfig, authDomain: location.hostname } : firebaseConfig
+);
 const auth = getAuth(app);
 auth.languageCode = "es"; // correos de verificación y contraseña en español
 const db = getFirestore(app);
@@ -61,6 +67,7 @@ const ERRORES = {
   "auth/user-not-found": "Correo o contraseña incorrectos.",
   "auth/too-many-requests": "Demasiados intentos. Espera un poco y vuelve a probar.",
   "auth/popup-closed-by-user": "Has cerrado la ventana de Google.",
+  "auth/cancelled-popup-request": "Has cerrado la ventana de Google.",
   "auth/network-request-failed": "Sin conexión. Revisa internet.",
 };
 const textoError = (e) => ERRORES[e?.code] || "Algo ha fallado. Inténtalo de nuevo.";
@@ -120,15 +127,27 @@ $("#b-olvido").addEventListener("click", async () => {
   toast("Si hay una cuenta con ese correo, te llegará un enlace para cambiar la contraseña.");
 });
 
+// En la app instalada en la pantalla de inicio (sobre todo en el iPhone) las ventanas emergentes
+// no vuelven a la app: ahí se entra con Google por redirección.
+const esAppInstalada = () => instalada;
+function errorAcceso(e) {
+  const err = $("#acceso-error");
+  err.textContent = textoError(e);
+  err.hidden = false;
+}
 $("#b-google").addEventListener("click", async () => {
+  const proveedor = new GoogleAuthProvider();
+  proveedor.setCustomParameters({ prompt: "select_account" });
   try {
-    await signInWithPopup(auth, new GoogleAuthProvider());
+    if (esAppInstalada()) await signInWithRedirect(auth, proveedor);
+    else await signInWithPopup(auth, proveedor);
   } catch (e) {
-    const err = $("#acceso-error");
-    err.textContent = textoError(e);
-    err.hidden = false;
+    if (e?.code === "auth/popup-blocked" || e?.code === "auth/operation-not-supported-in-this-environment") {
+      try { await signInWithRedirect(auth, proveedor); } catch (e2) { errorAcceso(e2); }
+    } else errorAcceso(e);
   }
 });
+getRedirectResult(auth).catch((e) => { console.error("[restaurantes] redirección:", e); errorAcceso(e); });
 
 $$("[data-salir]").forEach((b) => b.addEventListener("click", () => signOut(auth)));
 
@@ -209,12 +228,14 @@ async function prepararAcceso(u) {
   const ref = doc(db, "usuarios", u.uid);
   let snap = await getDoc(ref);
   if (!snap.exists()) {
+    const nombre = u.displayName || u.email.split("@")[0];
     await setDoc(ref, {
       email: u.email,
-      nombre: u.displayName || u.email.split("@")[0],
+      nombre,
       estado: soyAdmin ? "aprobado" : "pendiente",
       creado: serverTimestamp(),
     });
+    if (!soyAdmin) avisarSolicitud(nombre, u.email);
     snap = await getDoc(ref);
   }
 
@@ -237,6 +258,17 @@ async function prepararAcceso(u) {
       }
     })
   );
+}
+
+// Avisa por correo al administrador (Google Apps Script en su cuenta). Si falla, no pasa nada:
+// la solicitud ya está guardada y se ve en «Solicitudes».
+function avisarSolicitud(nombre, email) {
+  if (!AVISO_URL) return;
+  fetch(AVISO_URL, {
+    method: "POST",
+    mode: "no-cors",
+    body: JSON.stringify({ nombre, email, app: URL_VUELTA }),
+  }).catch(() => {});
 }
 
 let desRest = null;
@@ -262,6 +294,7 @@ function abrirApp() {
       restaurantes = qs.docs.map((d) => ({ id: d.id, ...d.data() }));
       pintar();
       if (seleccionado && $("#d-ficha").open) abrirFicha(seleccionado);
+      if (tarjetaId) { const r = restaurantes.find((x) => x.id === tarjetaId); r ? pintarTarjeta(r) : cerrarTarjeta(); }
     },
     (e) => toast("No se pudieron cargar los restaurantes.")
   );
@@ -294,6 +327,32 @@ function media(r) {
   const v = Object.values(r.valoraciones || {}).map((x) => x.nota).filter((n) => n > 0);
   return v.length ? { nota: v.reduce((a, b) => a + b, 0) / v.length, n: v.length } : { nota: 0, n: 0 };
 }
+const probado = (r) => media(r).n > 0;
+const quiero = (r) => !!yo && !!(r.quieroIr || {})[yo.uid];
+const ES_TEL = /^[+\d][\d\s.-]{6,}$/;
+function telDe(r) {
+  if (r.telefono) return r.telefono.trim();
+  const c = (r.contacto || "").trim();
+  return ES_TEL.test(c) ? c : "";
+}
+function webDe(r) {
+  const c = (r.contacto || "").trim();
+  if (/^https?:\/\//i.test(c)) return c;
+  return /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(c) ? "https://" + c : "";
+}
+// Botones para ir: Google Maps (abre la app si está instalada), Waze, llamar y web
+// (corto = en la tarjeta del mapa: icono encima y texto breve, para que quepan todos en el móvil)
+function botonesIr(r, corto = false) {
+  const tel = telDe(r), web = webDe(r);
+  const boton = (href, icono, texto, nueva = true) =>
+    `<a class="btn pequeno accion" ${nueva ? 'target="_blank" rel="noopener"' : ""} href="${href}"><span class="ico">${icono}</span> <span>${texto}</span></a>`;
+  return [
+    boton(`https://www.google.com/maps/dir/?api=1&destination=${r.lat},${r.lng}`, "🧭", corto ? "Llegar" : "Cómo llegar"),
+    boton(`https://waze.com/ul?ll=${r.lat},${r.lng}&navigate=yes`, "🚗", "Waze"),
+    tel ? boton(`tel:${esc(tel.replace(/[\s.-]/g, ""))}`, "📞", "Llamar", false) : "",
+    web ? boton(esc(web), "🌐", "Web") : "",
+  ].join("");
+}
 const fmtNota = (n) => n.toLocaleString("es-ES", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const euros = (p) => (p ? "€".repeat(p) : "");
 function distanciaKm(a, b) {
@@ -316,6 +375,7 @@ function iniciarMapa() {
   }).addTo(mapa);
   capa = L.featureGroup().addTo(mapa);
   mapa._encuadrado = false;
+  mapa.on("click", () => cerrarTarjeta());
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(
       (p) => { miPosicion = { lat: p.coords.latitude, lng: p.coords.longitude }; pintarMiPosicion(miPosicion.lat, miPosicion.lng, p.coords.accuracy); pintar(); },
@@ -326,9 +386,10 @@ function iniciarMapa() {
 }
 function icono(r, sel) {
   const m = media(r);
+  const clase = (m.n ? "" : " por-probar") + (quiero(r) ? " quiero" : "") + (sel ? " sel" : "");
   return L.divIcon({
     className: "",
-    html: `<div class="pin${sel ? " sel" : ""}"><span>${m.n ? fmtNota(m.nota) : "•"}</span></div>`,
+    html: `<div class="pin${clase}"><span>${m.n ? fmtNota(m.nota) : "🔖"}</span></div>`,
     iconSize: [30, 30],
     iconAnchor: [15, 30],
   });
@@ -336,6 +397,14 @@ function icono(r, sel) {
 
 /* ---------- Filtros y lista ---------- */
 ["#q", "#f-cocina", "#f-nota", "#f-orden"].forEach((s) => $(s).addEventListener("input", pintar));
+let tipoFiltro = "";
+$("#f-tipo").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tipo]");
+  if (!b) return;
+  tipoFiltro = b.dataset.tipo;
+  $$("#f-tipo .seg").forEach((x) => x.classList.toggle("activo", x === b));
+  pintar();
+});
 
 function filtrados() {
   const q = $("#q").value.trim().toLowerCase();
@@ -343,6 +412,9 @@ function filtrados() {
   const min = +$("#f-nota").value;
   let l = restaurantes.filter((r) => {
     if (coc && (r.cocina || "").toLowerCase() !== coc) return false;
+    if (tipoFiltro === "probados" && !probado(r)) return false;
+    if (tipoFiltro === "porprobar" && probado(r)) return false;
+    if (tipoFiltro === "quiero" && !quiero(r)) return false;
     if (min && media(r).nota < min) return false;
     if (q && !`${r.nombre} ${r.direccion} ${r.cocina}`.toLowerCase().includes(q)) return false;
     return true;
@@ -377,11 +449,12 @@ function pintar() {
         const dist = miPosicion ? ` · ${fmtKm(distanciaKm(miPosicion, r))}` : "";
         return `<li class="item${seleccionado === r.id ? " sel" : ""}" data-id="${r.id}">
           <div class="item-cab"><h3>${esc(r.nombre)}</h3>
-          ${m.n ? `<span class="nota-mini ${claseNota(m.nota)}">${fmtNota(m.nota)}</span>` : `<span class="tenue pequeno">sin nota</span>`}</div>
+          ${m.n ? `<span class="nota-mini ${claseNota(m.nota)}">${fmtNota(m.nota)}</span>` : `<span class="etiqueta por-probar">Por probar</span>`}</div>
+          ${quiero(r) ? `<div class="meta"><span class="etiqueta quiero">🔖 En tu lista de «Quiero ir»</span></div>` : ""}
           <div class="meta">${esc([r.cocina, euros(r.precio)].filter(Boolean).join(" · "))}${dist}</div>
           <div class="meta">${esc(r.direccion || "")}</div></li>`;
       }).join("")
-    : `<li class="vacio">${restaurantes.length ? "Ningún restaurante coincide con los filtros." : "Todavía no hay restaurantes.<br>Pulsa <strong>+ Añadir</strong> para poner el primero."}</li>`;
+    : `<li class="vacio">${restaurantes.length ? (tipoFiltro === "quiero" ? "Aún no tienes sitios en «Quiero ir».<br>Ábrelos y pulsa <strong>🔖 Quiero ir</strong>, o añade uno nuevo eligiendo «Quiero ir»." : "Ningún restaurante coincide con los filtros.") : "Todavía no hay restaurantes.<br>Pulsa <strong>+ Añadir</strong> para poner el primero."}</li>`;
 
   // Marcadores
   const ids = new Set(l.map((r) => r.id));
@@ -389,7 +462,7 @@ function pintar() {
   for (const r of l) {
     let mk = marcadores.get(r.id);
     if (!mk) {
-      mk = L.marker([r.lat, r.lng]).on("click", () => abrirFicha(r.id));
+      mk = L.marker([r.lat, r.lng]).on("click", () => mostrarTarjeta(r.id));
       marcadores.set(r.id, mk);
       capa.addLayer(mk);
     }
@@ -407,9 +480,77 @@ $("#lista").addEventListener("click", (e) => {
   if (!li) return;
   const r = restaurantes.find((x) => x.id === li.dataset.id);
   if (esMovil()) ponerLista(false);   // en el móvil, volver al mapa
-  if (r) mapa.setView([r.lat, r.lng], Math.max(mapa.getZoom(), 15));
-  abrirFicha(li.dataset.id);
+  if (r) mapa.setView([r.lat, r.lng], Math.max(mapa.getZoom(), 15), { animate: false });
+  mostrarTarjeta(li.dataset.id, true);
 });
+
+/* ---------- Tarjeta sobre el mapa (al tocar una chincheta) ---------- */
+let tarjetaId = null;
+const miniaturas = new Map(); // id → primera foto (o "" si no tiene)
+function mostrarTarjeta(id, centrar = false) {
+  const r = restaurantes.find((x) => x.id === id);
+  if (!r) return cerrarTarjeta();
+  tarjetaId = id;
+  seleccionado = id;
+  pintar();
+  pintarTarjeta(r);
+  const t = $("#tarjeta");
+  t.hidden = false;
+  $("#b-aqui").hidden = true;
+  // que la chincheta no quede tapada por la tarjeta
+  const tapa = t.offsetHeight + 24;
+  const p = mapa.latLngToContainerPoint([r.lat, r.lng]);
+  const alto = mapa.getSize().y;
+  if (centrar || p.y > alto - tapa - 20 || p.y < 40) {
+    const destino = mapa.project([r.lat, r.lng], mapa.getZoom()).add([0, tapa / 2]);
+    mapa.panTo(mapa.unproject(destino, mapa.getZoom()));
+  }
+  if (!miniaturas.has(id)) {
+    miniaturas.set(id, null);
+    getDocs(query(collection(db, "restaurantes", id, "fotos"), orderBy("fecha", "desc"), limit(1)))
+      .then((qs) => {
+        miniaturas.set(id, qs.docs[0]?.data().mini || "");
+        if (tarjetaId === id) pintarTarjeta(restaurantes.find((x) => x.id === id) || r);
+      })
+      .catch(() => miniaturas.delete(id));
+  }
+}
+function pintarTarjeta(r) {
+  const m = media(r);
+  const mini = miniaturas.get(r.id);
+  const dist = miPosicion ? fmtKm(distanciaKm(miPosicion, r)) : "";
+  $("#tarjeta").innerHTML = `
+    <button class="cerrar-x tm-cerrar" data-cerrar-tarjeta aria-label="Cerrar">×</button>
+    <div class="tm-cuerpo" data-ver-ficha role="button" tabindex="0" aria-label="Ver la ficha de ${esc(r.nombre)}">
+      <div class="tm-foto">${mini ? `<img src="${mini}" alt="">` : "<span>🍽️</span>"}</div>
+      <div class="tm-datos">
+        <h3>${esc(r.nombre)}</h3>
+        <div class="meta">${m.n ? `<span class="nota-mini ${claseNota(m.nota)}">${fmtNota(m.nota)}</span> <span class="tenue">${m.n} nota${m.n === 1 ? "" : "s"}</span>` : `<span class="etiqueta por-probar">Por probar</span>`}
+          ${quiero(r) ? ` <span class="etiqueta quiero">🔖 Quiero ir</span>` : ""}</div>
+        <div class="meta tenue">${esc([r.cocina, euros(r.precio), dist].filter(Boolean).join(" · "))}</div>
+      </div>
+    </div>
+    <div class="tm-acciones">${botonesIr(r, true)}<button class="btn pequeno primario accion" data-ver-ficha><span class="ico">📋</span> <span>Ficha</span></button></div>`;
+}
+function cerrarTarjeta() {
+  if (!tarjetaId) return;
+  tarjetaId = null;
+  $("#tarjeta").hidden = true;
+  $("#b-aqui").hidden = false;
+  if (!$("#d-ficha").open) { seleccionado = null; pintar(); }
+}
+$("#tarjeta").addEventListener("click", (e) => {
+  if (e.target.closest("[data-cerrar-tarjeta]")) return cerrarTarjeta();
+  if (e.target.closest("[data-ver-ficha]") && !e.target.closest("a")) {
+    const id = tarjetaId;
+    cerrarTarjeta();
+    abrirFicha(id);
+  }
+});
+$("#tarjeta").addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches(".tm-cuerpo")) { e.preventDefault(); e.target.click(); }
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !document.querySelector("dialog[open]")) cerrarTarjeta(); });
 
 /* ---------- Mostrar / ocultar la lista (más mapa) ---------- */
 const esMovil = () => matchMedia("(max-width: 760px)").matches;
@@ -484,6 +625,10 @@ function montarFicha(id) {
       <div class="bloque-cab"><h3>Tu nota</h3><button class="enlace" id="b-quitar-nota" hidden>Quitar mi nota</button></div>
       <div class="notas-input" id="mi-nota"></div>
       <ul class="notas-lista" id="fc-notas"></ul>
+      <div class="quiero-fila">
+        <button class="btn pequeno" id="b-quiero" aria-pressed="false">🔖 Quiero ir</button>
+        <span class="tenue pequeno" id="fc-quieren"></span>
+      </div>
     </section>
 
     <section class="bloque">
@@ -501,10 +646,24 @@ function montarFicha(id) {
 
   crearSelectorNota($("#mi-nota"), 0, async (n) => {
     try {
-      await updateDoc(doc(db, "restaurantes", id), { [`valoraciones.${yo.uid}`]: { nota: n, nombre: miNombre(), fecha: serverTimestamp() } });
-      toast(`Nota guardada: ${n}/10`);
+      const cambios = { [`valoraciones.${yo.uid}`]: { nota: n, nombre: miNombre(), fecha: serverTimestamp() } };
+      const r = restActual();
+      if (r && quiero(r)) cambios[`quieroIr.${yo.uid}`] = deleteField(); // ya has ido: sale de «Quiero ir»
+      await updateDoc(doc(db, "restaurantes", id), cambios);
+      toast(r && quiero(r) ? `Nota guardada: ${n}/10. Sale de tu lista de «Quiero ir».` : `Nota guardada: ${n}/10`);
     } catch { toast("No se pudo guardar la nota."); }
   });
+  $("#b-quiero").onclick = async () => {
+    const r = restActual();
+    if (!r) return;
+    const ya = quiero(r);
+    try {
+      await updateDoc(doc(db, "restaurantes", id), {
+        [`quieroIr.${yo.uid}`]: ya ? deleteField() : { nombre: miNombre(), fecha: serverTimestamp() },
+      });
+      toast(ya ? "Quitado de tu lista de «Quiero ir»." : "Añadido a tu lista de «Quiero ir».");
+    } catch { toast("No se pudo guardar."); }
+  };
   $("#b-quitar-nota").onclick = async () => {
     try {
       await updateDoc(doc(db, "restaurantes", id), { [`valoraciones.${yo.uid}`]: deleteField() });
@@ -541,10 +700,7 @@ function montarFicha(id) {
 
 function pintarCabFicha(r) {
   const m = media(r);
-  const contacto = (r.contacto || "").trim();
-  const enlaceContacto = /^https?:\/\//i.test(contacto)
-    ? `<a href="${esc(contacto)}" target="_blank" rel="noopener">${esc(contacto.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, ""))}</a>`
-    : /^[+\d][\d\s-]{6,}$/.test(contacto) ? `<a href="tel:${esc(contacto.replace(/\s/g, ""))}">${esc(contacto)}</a>` : esc(contacto);
+  const tel = telDe(r), web = webDe(r);
   const puedoEditar = r.autorUid === yo.uid || soyAdmin;
   $("#fc-nombre").textContent = r.nombre;
   $("#fc-nota").innerHTML = m.n
@@ -556,13 +712,12 @@ function pintarCabFicha(r) {
       ${r.precio ? `<span class="chip">${euros(r.precio)}</span>` : ""}
       ${miPosicion ? `<span class="chip">a ${fmtKm(distanciaKm(miPosicion, r))}</span>` : ""}
     </div>
+    <div class="botones-ir">${botonesIr(r)}</div>
     ${r.direccion ? `<p class="pequeno">📍 ${esc(r.direccion)}</p>` : ""}
-    ${contacto ? `<p class="pequeno">🔗 ${enlaceContacto}</p>` : ""}
+    ${tel ? `<p class="pequeno">📞 <a href="tel:${esc(tel.replace(/[\s.-]/g, ""))}">${esc(tel)}</a></p>` : ""}
+    ${web ? `<p class="pequeno">🌐 <a href="${esc(web)}" target="_blank" rel="noopener">${esc(web.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, ""))}</a></p>` : ""}
     <p class="pequeno tenue">Añadido por ${esc(r.autorNombre || "alguien")}</p>
-    <div class="acciones izq">
-      <a class="btn pequeno" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${r.lat},${r.lng}">Cómo llegar</a>
-      ${puedoEditar ? `<button class="btn pequeno" id="b-editar">Editar</button><button class="btn pequeno peligro" id="b-borrar">Borrar</button>` : ""}
-    </div>`;
+    ${puedoEditar ? `<div class="acciones izq"><button class="btn pequeno" id="b-editar">Editar</button><button class="btn pequeno peligro" id="b-borrar">Borrar</button></div>` : ""}`;
   if (puedoEditar) {
     $("#b-editar").onclick = () => { $("#d-ficha").close(); abrirEditor(r); };
     $("#b-borrar").onclick = async (e) => {
@@ -585,6 +740,13 @@ function pintarNotas(r) {
   const notas = Object.entries(r.valoraciones || {}).sort((a, b) => b[1].nota - a[1].nota);
   $("#fc-notas").innerHTML = notas.map(([uid, v]) =>
     `<li><span class="nota-mini ${claseNota(v.nota)}">${v.nota}</span> ${esc(v.nombre || "Alguien")}${uid === yo.uid ? " (tú)" : ""}</li>`).join("");
+  const ya = quiero(r);
+  const bq = $("#b-quiero");
+  bq.textContent = ya ? "✓ En tu lista de «Quiero ir»" : "🔖 Quiero ir";
+  bq.classList.toggle("activo", ya);
+  bq.setAttribute("aria-pressed", String(ya));
+  const otros = Object.entries(r.quieroIr || {}).filter(([uid]) => uid !== yo.uid).map(([, v]) => v.nombre || "Alguien");
+  $("#fc-quieren").textContent = otros.length ? `También quiere${otros.length === 1 ? "" : "n"} ir: ${otros.join(", ")}` : "";
 }
 
 function pintarFotos() {
@@ -717,7 +879,17 @@ async function borrarRestaurante(rid) {
 }
 
 /* ---------- Alta / edición ---------- */
-let editando = null, mapaEd = null, pinEd = null, ubic = null, estrellasEd = null;
+let editando = null, mapaEd = null, pinEd = null, ubic = null, estrellasEd = null, yaIdo = true;
+function ponerYaIdo(v) {
+  yaIdo = v;
+  $$("#ed-tipo .pestana").forEach((b) => b.classList.toggle("activa", (b.dataset.ido === "1") === v));
+  $("#ed-notas").hidden = !v;
+  $("#ed-leyenda").textContent = v ? "Tu nota (1 a 10)" : "Comentario y fotos (opcional)";
+}
+$("#ed-tipo").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ido]");
+  if (b) ponerYaIdo(b.dataset.ido === "1");
+});
 
 $("#b-nuevo").addEventListener("click", () => abrirEditor(null));
 
@@ -738,12 +910,15 @@ function abrirEditor(r) {
   $("#ed-resultados").hidden = true;
   $("#ed-titulo").textContent = r ? "Editar restaurante" : "Añadir restaurante";
   $("#ed-valoracion").hidden = !!r; // al editar, la valoración se cambia desde la ficha
+  $("#ed-tipo").hidden = !!r;
+  ponerYaIdo(true);
   f.nombre.value = r?.nombre || "";
   f.direccion.value = r?.direccion || "";
   f.cocina.value = r?.cocina || "";
   f.precio.value = r?.precio || 0;
-  f.contacto.value = r?.contacto || "";
-  estrellasEd = crearSelectorNota($(".notas-input", f), 0);
+  f.telefono.value = r ? telDe(r) : "";
+  f.contacto.value = r ? (webDe(r) || (telDe(r) ? "" : r.contacto || "")) : "";
+  estrellasEd = crearSelectorNota($("#ed-notas"), 0);
   $("#d-editar").showModal();
 
   if (!mapaEd) {
@@ -866,6 +1041,7 @@ async function estoyAqui() {
     f.nombre.value = x.nombre;
     if (x.cocina) f.cocina.value = x.cocina;
     if (x.contacto) f.contacto.value = x.contacto;
+    if (x.telefono) f.telefono.value = x.telefono;
     if (x.direccion) f.direccion.value = x.direccion;
     else direccionInversa(x.lat, x.lng);
   };
@@ -919,7 +1095,8 @@ async function localesNominatim(lat, lng, radio) {
         vista.set(x.osm_type + x.osm_id, {
           nombre: x.name, lat: la, lng: lo,
           cocina: cocinaDe(t.cuisine, x.type),
-          contacto: t.website || t["contact:website"] || t.phone || t["contact:phone"] || "",
+          contacto: t.website || t["contact:website"] || "",
+          telefono: (t.phone || t["contact:phone"] || "").split(";")[0].trim().slice(0, 30),
           direccion: [[a.road, a.house_number].filter(Boolean).join(", "), a.city || a.town || a.village].filter(Boolean).join(", "),
           dist: d,
         });
@@ -956,7 +1133,8 @@ async function localesOverpass(lat, lng, radio) {
       nombre: t.name,
       lat: la, lng: lo,
       cocina: coc,
-      contacto: t.website || t["contact:website"] || t.phone || t["contact:phone"] || "",
+      contacto: t.website || t["contact:website"] || "",
+      telefono: (t.phone || t["contact:phone"] || "").split(";")[0].trim().slice(0, 30),
       direccion: [calle, t["addr:city"]].filter(Boolean).join(", "),
       dist: distanciaKm({ lat, lng }, { lat: la, lng: lo }) * 1000,
     };
@@ -1001,6 +1179,7 @@ $("#f-rest").addEventListener("submit", async (ev) => {
     cocina: f.cocina.value.trim(),
     precio: +f.precio.value,
     contacto: f.contacto.value.trim(),
+    telefono: f.telefono.value.trim().slice(0, 30),
     lat: ubic.lat,
     lng: ubic.lng,
   };
@@ -1012,7 +1191,8 @@ $("#f-rest").addEventListener("submit", async (ev) => {
       toast("Cambios guardados.");
     } else {
       const val = {};
-      if (estrellasEd.valor()) val[yo.uid] = { nota: estrellasEd.valor(), nombre: miNombre(), fecha: serverTimestamp() };
+      if (yaIdo && estrellasEd.valor()) val[yo.uid] = { nota: estrellasEd.valor(), nombre: miNombre(), fecha: serverTimestamp() };
+      const quieroIr = yaIdo ? {} : { [yo.uid]: { nombre: miNombre(), fecha: serverTimestamp() } };
       const texto = f.comentario.value.trim();
       const fotos = [...f.fotos.files];
       const ref = await addDoc(collection(db, "restaurantes"), {
@@ -1021,9 +1201,10 @@ $("#f-rest").addEventListener("submit", async (ev) => {
         autorNombre: yo.displayName || yo.email.split("@")[0],
         creado: serverTimestamp(),
         valoraciones: val,
+        quieroIr,
       });
       mapa.setView([ubic.lat, ubic.lng], 16);
-      toast("Restaurante añadido.");
+      toast(yaIdo ? "Restaurante añadido." : "Añadido a tu lista de «Quiero ir».");
       seleccionado = ref.id;
       if (texto) publicarComentario(ref.id, texto).catch(() => toast("No se pudo guardar el comentario."));
       if (fotos.length) subirFotos(ref.id, fotos);
