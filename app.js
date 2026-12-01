@@ -20,6 +20,14 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const URL_VUELTA = location.origin + location.pathname;
 
+// Que se comporte como una app: Safari (iPhone) ignora a veces la prohibición de zoom,
+// así que se cortan aquí los pellizcos, salvo dentro de los mapas, que tienen su propio zoom.
+const enMapa = (t) => t instanceof Element && !!t.closest(".leaflet-container");
+for (const ev of ["gesturestart", "gesturechange", "gestureend"]) {
+  document.addEventListener(ev, (e) => { if (!enMapa(e.target)) e.preventDefault(); }, { passive: false });
+}
+document.addEventListener("touchmove", (e) => { if (e.touches.length > 1 && !enMapa(e.target)) e.preventDefault(); }, { passive: false });
+
 /* ---------- Estado ---------- */
 let yo = null;          // usuario de Firebase
 let soyAdmin = false;

@@ -17,7 +17,21 @@
   background: var(--fondo);
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow-x: hidden; overscroll-behavior: none; touch-action: manipulation; -webkit-text-size-adjust: 100%; }
+/* Que se comporte como una app (igual que Pescamigo): sin zoom con los dedos ni doble toque,
+   sin «rebote» de la página, sin desplazamiento lateral y sin destello gris al tocar. */
+html, body {
+  margin: 0; height: 100%; overflow-x: hidden;
+  touch-action: pan-x pan-y; overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+button, a, label, input, select, textarea { touch-action: manipulation; }
+.leaflet-container, .leaflet-container * { touch-action: none; }
+/* Botones y barras: que no se seleccione el texto al dejar el dedo pulsado */
+.barra, .btn, .pestana, .fab, .redondo, .menu button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+/* iPhone con muesca y app instalada: respetar la barra de estado y la barra de abajo */
+.barra { padding-top: max(.7rem, env(safe-area-inset-top)); padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); }
+.lista { padding-bottom: max(.5rem, env(safe-area-inset-bottom)); }
 img { max-width: 100%; }
 /* La app de mapa queda fija: solo se desplazan la lista y los diálogos */
 html:has(#v-app:not([hidden])), html:has(#v-app:not([hidden])) body { overflow: hidden; height: 100dvh; }
@@ -160,17 +174,25 @@ legend { font-size: .85rem; font-weight: 600; color: var(--tenue); padding: 0 .3
 
 /* Móvil: mapa a pantalla completa; la lista se abre encima con el botón */
 @media (max-width: 760px) {
-  .barra { padding: .5rem .7rem; gap: .5rem; }
+  .barra { padding: max(.5rem, env(safe-area-inset-top)) max(.7rem, env(safe-area-inset-right)) .5rem max(.7rem, env(safe-area-inset-left)); gap: .5rem; }
   .barra-acciones { gap: .35rem; }
-  .lateral { display: none; position: absolute; inset: 0; width: 100%; height: auto; border-right: none; z-index: 950; }
+  .lateral { display: none; position: absolute; inset: 0; width: 100%; height: auto; border-right: none; z-index: 1001; }
+  /* Nada más ancho que la pantalla: la marca se encoge y los filtros bajan de línea */
+  .marca { flex: 1; min-width: 0; }
+  .barra-acciones { flex-shrink: 0; }
+  .filtros .fila { flex-wrap: wrap; }
+  .filtros .fila > select { flex: 1 1 40%; min-width: 0; }
   .app.lista-movil .lateral { display: flex; }
   .mapa-caja { flex: 1; }
-  .fab { bottom: 14px; font-size: .9rem; padding: .7rem 1.1rem; }
+  .fab { bottom: calc(14px + env(safe-area-inset-bottom)); font-size: .9rem; padding: .7rem 1.1rem; }
+  .redondo { bottom: calc(16px + env(safe-area-inset-bottom)); }
   .marca { font-size: 1rem; }
   #b-nuevo { padding: .4rem .7rem; }
   .dialogo { padding: 18px; }
-  /* 16px mínimo: con menos, el iPhone hace zoom al tocar el campo */
-  input, select, textarea, .filtros input, .filtros select { font-size: 16px; }
+}
+/* 16px mínimo en pantallas táctiles: con menos, el iPhone hace zoom al tocar el campo */
+@media (pointer: coarse), (max-width: 760px) {
+  input, select, textarea { font-size: 16px !important; }
 }
 
 /* Notas del 1 al 10 */
@@ -203,3 +225,9 @@ legend { font-size: .85rem; font-weight: 600; color: var(--tenue); padding: 0 .3
 .foto-dlg { width: min(900px, calc(100% - 24px)); padding: 12px; }
 .foto-dlg img { display: block; width: 100%; max-height: 75vh; object-fit: contain; border-radius: 12px; background: #000; }
 .foto-pie { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-top: .6rem; flex-wrap: wrap; }
+.txt-corto { display: none; }
+@media (max-width: 760px) {
+  .barra .btn.pequeno { padding: .4rem .65rem; }
+  .txt-largo { display: none; }
+  .txt-corto { display: inline; }
+}
