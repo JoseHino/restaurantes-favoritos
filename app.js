@@ -616,10 +616,11 @@ async function estoyAqui() {
   direccionInversa(lat, lng);
   ul.innerHTML = `<li class="tenue">Buscando restaurantes a tu alrededor…</li>`;
 
-  let locales = [];
+  let locales = [], fallo = false;
   try {
     locales = await localesCercanos(lat, lng, Math.min(Math.max(prec + 40, 80), 250));
-  } catch {}
+    if (!locales.length) locales = await localesCercanos(lat, lng, 500); // amplía si no hay nada
+  } catch { fallo = true; }
   const f = $("#f-rest");
   const cab = `<li class="tenue pequeno cab-res">Precisión del GPS: ±${prec} m. ¿En cuál estás?</li>`;
   const otro = `<li data-otro="1"><strong>Ninguno de estos</strong> · escribo el nombre yo (ya tienes la ubicación puesta)</li>`;
@@ -629,7 +630,9 @@ async function estoyAqui() {
       <span class="tenue"> · ${fmtKm(x.dist / 1000)}${x.cocina ? " · " + esc(x.cocina) : ""}</span>
       ${ya ? `<span class="estado aprobado">Ya guardado</span>` : ""}</li>`;
   }).join("") + otro;
-  if (!locales.length) ul.innerHTML = `<li class="tenue pequeno cab-res">No encuentro locales con nombre a tu alrededor (±${prec} m). La ubicación ya está puesta: escribe el nombre.</li>`;
+  if (!locales.length) ul.innerHTML = `<li class="tenue pequeno cab-res">${fallo
+    ? "No he podido consultar los locales de la zona ahora mismo."
+    : `No encuentro locales con nombre a menos de 500 m (GPS ±${prec} m).`} La ubicación ya está puesta: escribe el nombre.</li>`;
   ul.onclick = (e) => {
     const li = e.target.closest("li[data-i], li[data-otro]");
     if (!li) return;
