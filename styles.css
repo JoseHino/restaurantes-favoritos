@@ -157,3 +157,34 @@ legend { font-size: .85rem; font-weight: 600; color: var(--tenue); padding: 0 .3
   #b-nuevo { padding: .4rem .7rem; }
   .dialogo { padding: 18px; }
 }
+
+/* Notas del 1 al 10 */
+.notas-input { display: grid; grid-template-columns: repeat(10, 1fr); gap: 4px; margin: .3rem 0 .6rem; }
+.notas-input button { font: inherit; font-weight: 700; padding: .45rem 0; border-radius: 8px; border: 1px solid var(--linea); background: var(--papel); cursor: pointer; color: var(--tinta); }
+.notas-input button:hover { border-color: #cbbcae; }
+.notas-input button.on.baja { background: var(--rojo); border-color: var(--rojo); color: #fff; }
+.notas-input button.on.media { background: var(--oro); border-color: var(--oro); color: #fff; }
+.notas-input button.on.alta { background: var(--verde); border-color: var(--verde); color: #fff; }
+.nota-mini { display: inline-block; min-width: 2.2em; text-align: center; font-weight: 700; font-size: .85rem; color: #fff; border-radius: 7px; padding: .05rem .35rem; }
+.nota-mini.alta, .nota-grande.alta { background: var(--verde); }
+.nota-mini.media, .nota-grande.media { background: var(--oro); }
+.nota-mini.baja, .nota-grande.baja { background: var(--rojo); }
+.nota-grande { display: inline-block; color: #fff; font-weight: 700; font-size: 1.15rem; border-radius: 9px; padding: .1rem .5rem; }
+.notas-lista { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .4rem .9rem; font-size: .88rem; }
+
+/* Bloques de la ficha */
+.bloque { border-top: 1px solid var(--linea); padding-top: .8rem; margin-top: 1rem; }
+.bloque h3 { font-size: 1rem; margin: 0 0 .5rem; }
+.bloque-cab { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .4rem; }
+.bloque-cab h3 { margin: 0; }
+.bloque-cab .enlace { margin: 0; }
+.acciones.izq { justify-content: flex-start; }
+.galeria { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
+.galeria .mini { padding: 0; border: none; border-radius: 10px; overflow: hidden; aspect-ratio: 1; cursor: pointer; background: var(--fondo); }
+.galeria .mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.enlace.en-linea { display: inline; padding: 0; margin: 0; font-size: inherit; }
+.opiniones .sin-linea { border-top: none; }
+.fotos-label input { padding: .4rem; }
+.foto-dlg { width: min(900px, calc(100% - 24px)); padding: 12px; }
+.foto-dlg img { display: block; width: 100%; max-height: 75vh; object-fit: contain; border-radius: 12px; background: #000; }
+.foto-pie { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-top: .6rem; flex-wrap: wrap; }

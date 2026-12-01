@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
-<link rel="stylesheet" href="styles.css?v=5">
+<link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
 
@@ -107,9 +107,10 @@
           <select id="f-cocina" aria-label="Tipo de cocina"><option value="">Toda cocina</option></select>
           <select id="f-nota" aria-label="Nota mínima">
             <option value="0">Cualquier nota</option>
-            <option value="3">★ 3 o más</option>
-            <option value="4">★ 4 o más</option>
-            <option value="4.5">★ 4,5 o más</option>
+            <option value="6">6 o más</option>
+            <option value="7">7 o más</option>
+            <option value="8">8 o más</option>
+            <option value="9">9 o más</option>
           </select>
           <select id="f-orden" aria-label="Ordenar">
             <option value="nota">Mejor valorados</option>
@@ -170,9 +171,12 @@
       <input name="contacto" maxlength="200" placeholder="https://… o 952 000 000">
     </label>
     <fieldset id="ed-valoracion">
-      <legend>Tu valoración</legend>
-      <div class="estrellas-input" data-campo="nota"></div>
-      <textarea name="comentario" rows="2" maxlength="600" placeholder="¿Qué pedir? ¿Algo a tener en cuenta?"></textarea>
+      <legend>Tu nota (1 a 10)</legend>
+      <div class="notas-input"></div>
+      <textarea name="comentario" rows="2" maxlength="1000" placeholder="Comentario: ¿qué pedir? ¿algo a tener en cuenta?"></textarea>
+      <label class="fotos-label">📷 Fotos (opcional)
+        <input type="file" name="fotos" accept="image/*" multiple>
+      </label>
     </fieldset>
     <p id="ed-error" class="error" hidden></p>
     <div class="acciones">
@@ -190,9 +194,17 @@
   <div class="acciones"><button class="btn" data-cerrar>Cerrar</button></div>
 </dialog>
 
+<!-- Foto ampliada -->
+<dialog id="d-foto" class="dialogo foto-dlg">
+  <img id="foto-img" alt="Foto del restaurante">
+  <div class="foto-pie"><span id="foto-pie" class="tenue pequeno"></span>
+    <span><button class="btn pequeno peligro" id="b-borrar-foto">Borrar foto</button>
+    <button class="btn pequeno" data-cerrar>Cerrar</button></span></div>
+</dialog>
+
 <div id="toast" class="toast" hidden></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-<script type="module" src="app.js?v=5"></script>
+<script type="module" src="app.js?v=6"></script>
 </body>
 </html>

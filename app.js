@@ -6,7 +6,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, getDocs,
-  onSnapshot, serverTimestamp, deleteField
+  onSnapshot, serverTimestamp, deleteField, writeBatch
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -369,7 +369,7 @@ function pintar() {
         const dist = miPosicion ? ` · ${fmtKm(distanciaKm(miPosicion, r))}` : "";
         return `<li class="item${seleccionado === r.id ? " sel" : ""}" data-id="${r.id}">
           <div class="item-cab"><h3>${esc(r.nombre)}</h3>
-          <span class="nota">${m.n ? `★ ${fmtNota(m.nota)} <small>(${m.n})</small>` : `<small>sin nota</small>`}</span></div>
+          ${m.n ? `<span class="nota-mini ${claseNota(m.nota)}">${fmtNota(m.nota)}</span>` : `<span class="tenue pequeno">sin nota</span>`}</div>
           <div class="meta">${esc([r.cocina, euros(r.precio)].filter(Boolean).join(" · "))}${dist}</div>
           <div class="meta">${esc(r.direccion || "")}</div></li>`;
       }).join("")
@@ -403,25 +403,126 @@ $("#lista").addEventListener("click", (e) => {
 });
 
 /* ---------- Ficha ---------- */
+let fichaAbierta = null;   // id del restaurante cuya ficha está abierta
+let desFicha = [];         // escuchas de fotos y comentarios de esa ficha
+let fotosFicha = [], comentFicha = [];
+const miNombre = () => yo.displayName || yo.email.split("@")[0];
+const claseNota = (n) => (n >= 8 ? "alta" : n >= 6 ? "media" : "baja");
+const fechaCorta = (ts) => ts?.toDate ? ts.toDate().toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" }) : "ahora";
+
+function cerrarSubsFicha() {
+  desFicha.forEach((f) => f());
+  desFicha = [];
+  fichaAbierta = null;
+}
+
 function abrirFicha(id) {
   const r = restaurantes.find((x) => x.id === id);
   if (!r) { $("#d-ficha").close(); return; }
   seleccionado = id;
   pintar();
+  if (fichaAbierta !== id) {
+    cerrarSubsFicha();
+    fichaAbierta = id;
+    fotosFicha = []; comentFicha = [];
+    montarFicha(id);
+    desFicha.push(onSnapshot(collection(db, "restaurantes", id, "fotos"), (qs) => {
+      fotosFicha = qs.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.fecha?.seconds ?? 9e9) - (a.fecha?.seconds ?? 9e9));
+      pintarFotos();
+    }, () => {}));
+    desFicha.push(onSnapshot(collection(db, "restaurantes", id, "comentarios"), (qs) => {
+      comentFicha = qs.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.fecha?.seconds ?? 9e9) - (b.fecha?.seconds ?? 9e9));
+      pintarComentarios();
+    }, () => {}));
+  }
+  pintarCabFicha(r);
+  pintarNotas(r);
+  pintarFotos();
+  pintarComentarios();
+  if (!$("#d-ficha").open) $("#d-ficha").showModal();
+}
+$("#d-ficha").addEventListener("close", () => { cerrarSubsFicha(); seleccionado = null; pintar(); });
+
+const restActual = () => restaurantes.find((x) => x.id === fichaAbierta);
+const puedoModerar = (autorUid) => autorUid === yo.uid || soyAdmin || restActual()?.autorUid === yo.uid;
+
+function montarFicha(id) {
+  $("#ficha").innerHTML = `
+    <div class="ficha-cab"><div><h2 id="fc-nombre"></h2><div id="fc-nota"></div></div>
+      <button class="cerrar-x" data-cerrar aria-label="Cerrar">×</button></div>
+    <div id="fc-info"></div>
+
+    <section class="bloque">
+      <div class="bloque-cab"><h3>Tu nota</h3><button class="enlace" id="b-quitar-nota" hidden>Quitar mi nota</button></div>
+      <div class="notas-input" id="mi-nota"></div>
+      <ul class="notas-lista" id="fc-notas"></ul>
+    </section>
+
+    <section class="bloque">
+      <div class="bloque-cab"><h3>Fotos</h3>
+        <label class="btn pequeno">📷 Añadir fotos<input type="file" id="fc-file" accept="image/*" multiple hidden></label></div>
+      <div class="galeria" id="fc-fotos"></div>
+    </section>
+
+    <section class="bloque">
+      <h3>Comentarios</h3>
+      <ul class="opiniones" id="fc-coments"></ul>
+      <textarea id="fc-texto" rows="2" maxlength="1000" placeholder="¿Qué pediste? ¿Qué tal el sitio?"></textarea>
+      <div class="acciones"><button class="btn primario pequeno" id="b-publicar">Publicar comentario</button></div>
+    </section>`;
+
+  crearSelectorNota($("#mi-nota"), 0, async (n) => {
+    try {
+      await updateDoc(doc(db, "restaurantes", id), { [`valoraciones.${yo.uid}`]: { nota: n, nombre: miNombre(), fecha: serverTimestamp() } });
+      toast(`Nota guardada: ${n}/10`);
+    } catch { toast("No se pudo guardar la nota."); }
+  });
+  $("#b-quitar-nota").onclick = async () => {
+    try {
+      await updateDoc(doc(db, "restaurantes", id), { [`valoraciones.${yo.uid}`]: deleteField() });
+      toast("Nota quitada.");
+    } catch { toast("No se pudo quitar."); }
+  };
+  $("#fc-file").onchange = async (e) => {
+    const files = [...e.target.files];
+    e.target.value = "";
+    await subirFotos(id, files);
+  };
+  $("#b-publicar").onclick = async () => {
+    const texto = $("#fc-texto").value.trim();
+    if (!texto) return;
+    const b = $("#b-publicar");
+    b.disabled = true;
+    try {
+      await publicarComentario(id, texto);
+      $("#fc-texto").value = "";
+    } catch { toast("No se pudo publicar."); }
+    b.disabled = false;
+  };
+  $("#fc-coments").onclick = async (e) => {
+    const b = e.target.closest("[data-borrar-com]");
+    if (!b) return;
+    if (b.dataset.confirmar !== "1") { b.dataset.confirmar = "1"; b.textContent = "¿Borrar?"; return; }
+    try { await deleteDoc(doc(db, "restaurantes", id, "comentarios", b.dataset.borrarCom)); } catch { toast("No se pudo borrar."); }
+  };
+  $("#fc-fotos").onclick = (e) => {
+    const b = e.target.closest("[data-foto]");
+    if (b) verFoto(id, b.dataset.foto);
+  };
+}
+
+function pintarCabFicha(r) {
   const m = media(r);
-  const mia = (r.valoraciones || {})[yo.uid];
-  const puedoEditar = r.autorUid === yo.uid || soyAdmin;
   const contacto = (r.contacto || "").trim();
   const enlaceContacto = /^https?:\/\//i.test(contacto)
     ? `<a href="${esc(contacto)}" target="_blank" rel="noopener">${esc(contacto.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, ""))}</a>`
     : /^[+\d][\d\s-]{6,}$/.test(contacto) ? `<a href="tel:${esc(contacto.replace(/\s/g, ""))}">${esc(contacto)}</a>` : esc(contacto);
-  const opiniones = Object.entries(r.valoraciones || {}).sort((a, b) => (b[1].fecha?.seconds || 0) - (a[1].fecha?.seconds || 0));
-
-  $("#ficha").innerHTML = `
-    <div class="ficha-cab"><div>
-      <h2>${esc(r.nombre)}</h2>
-      <div class="nota">${m.n ? `★ ${fmtNota(m.nota)} <small>· ${m.n} valoraci${m.n === 1 ? "ón" : "ones"}</small>` : `<small>Aún sin valoraciones</small>`}</div>
-    </div><button class="cerrar-x" data-cerrar aria-label="Cerrar">×</button></div>
+  const puedoEditar = r.autorUid === yo.uid || soyAdmin;
+  $("#fc-nombre").textContent = r.nombre;
+  $("#fc-nota").innerHTML = m.n
+    ? `<span class="nota-grande ${claseNota(m.nota)}">${fmtNota(m.nota)}</span><span class="tenue pequeno"> /10 · ${m.n} nota${m.n === 1 ? "" : "s"}</span>`
+    : `<span class="tenue pequeno">Aún sin notas</span>`;
+  $("#fc-info").innerHTML = `
     <div class="chips">
       ${r.cocina ? `<span class="chip">${esc(r.cocina)}</span>` : ""}
       ${r.precio ? `<span class="chip">${euros(r.precio)}</span>` : ""}
@@ -430,69 +531,161 @@ function abrirFicha(id) {
     ${r.direccion ? `<p class="pequeno">📍 ${esc(r.direccion)}</p>` : ""}
     ${contacto ? `<p class="pequeno">🔗 ${enlaceContacto}</p>` : ""}
     <p class="pequeno tenue">Añadido por ${esc(r.autorNombre || "alguien")}</p>
-    <div class="acciones" style="justify-content:flex-start">
+    <div class="acciones izq">
       <a class="btn pequeno" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${r.lat},${r.lng}">Cómo llegar</a>
       ${puedoEditar ? `<button class="btn pequeno" id="b-editar">Editar</button><button class="btn pequeno peligro" id="b-borrar">Borrar</button>` : ""}
-    </div>
-    <fieldset style="margin-top:1rem">
-      <legend>${mia ? "Tu valoración" : "Valóralo tú"}</legend>
-      <div class="estrellas-input" id="mi-nota"></div>
-      <textarea id="mi-coment" rows="2" maxlength="600" placeholder="Comentario (opcional)">${esc(mia?.comentario || "")}</textarea>
-      <div class="acciones" style="margin-top:.5rem">
-        ${mia ? `<button class="btn pequeno" id="b-quitar-val">Quitar mi valoración</button>` : ""}
-        <button class="btn primario pequeno" id="b-guardar-val">Guardar valoración</button>
-      </div>
-    </fieldset>
-    ${opiniones.length ? `<ul class="opiniones">${opiniones.map(([uid, v]) => `
-      <li><div class="item-cab"><span class="quien">${esc(v.nombre || "Alguien")}${uid === yo.uid ? " (tú)" : ""}</span>
-      <span class="nota">${"★".repeat(v.nota)}<small>${"★".repeat(5 - v.nota).replace(/★/g, "☆")}</small></span></div>
-      ${v.comentario ? `<p>${esc(v.comentario)}</p>` : ""}</li>`).join("")}</ul>` : ""}
-  `;
-  const estrellas = crearEstrellas($("#mi-nota"), mia?.nota || 0);
-  $("#b-guardar-val").onclick = async () => {
-    if (!estrellas.valor()) return toast("Elige de 1 a 5 estrellas.");
-    try {
-      await updateDoc(doc(db, "restaurantes", r.id), {
-        [`valoraciones.${yo.uid}`]: {
-          nota: estrellas.valor(),
-          comentario: $("#mi-coment").value.trim(),
-          nombre: yo.displayName || yo.email.split("@")[0],
-          fecha: serverTimestamp(),
-        },
-      });
-      toast("Valoración guardada.");
-    } catch { toast("No se pudo guardar la valoración."); }
-  };
-  if (mia) $("#b-quitar-val").onclick = async () => {
-    try {
-      await updateDoc(doc(db, "restaurantes", r.id), { [`valoraciones.${yo.uid}`]: deleteField() });
-      toast("Valoración quitada.");
-    } catch { toast("No se pudo quitar."); }
-  };
+    </div>`;
   if (puedoEditar) {
     $("#b-editar").onclick = () => { $("#d-ficha").close(); abrirEditor(r); };
     $("#b-borrar").onclick = async (e) => {
       const b = e.currentTarget;
-      if (b.dataset.confirmar !== "1") { b.dataset.confirmar = "1"; b.textContent = "¿Seguro? Pulsa otra vez"; return; }
+      if (b.dataset.confirmar !== "1") { b.dataset.confirmar = "1"; b.textContent = "¿Seguro? Se borran también fotos y comentarios"; return; }
+      b.disabled = true;
       try {
-        await deleteDoc(doc(db, "restaurantes", r.id));
+        await borrarRestaurante(r.id);
         $("#d-ficha").close();
-        seleccionado = null;
         toast("Restaurante borrado.");
-      } catch { toast("No se pudo borrar."); }
+      } catch { toast("No se pudo borrar."); b.disabled = false; }
     };
   }
-  if (!$("#d-ficha").open) $("#d-ficha").showModal();
 }
-$("#d-ficha").addEventListener("close", () => { seleccionado = null; pintar(); });
 
-function crearEstrellas(cont, inicial) {
+function pintarNotas(r) {
+  const mia = (r.valoraciones || {})[yo.uid];
+  $("#mi-nota")._fijar?.(mia?.nota || 0);
+  $("#b-quitar-nota").hidden = !mia;
+  const notas = Object.entries(r.valoraciones || {}).sort((a, b) => b[1].nota - a[1].nota);
+  $("#fc-notas").innerHTML = notas.map(([uid, v]) =>
+    `<li><span class="nota-mini ${claseNota(v.nota)}">${v.nota}</span> ${esc(v.nombre || "Alguien")}${uid === yo.uid ? " (tú)" : ""}</li>`).join("");
+}
+
+function pintarFotos() {
+  const cont = $("#fc-fotos");
+  if (!cont) return;
+  cont.innerHTML = fotosFicha.length
+    ? fotosFicha.map((f) => `<button class="mini" data-foto="${f.id}" title="Foto de ${esc(f.autorNombre || "")}"><img src="${f.mini}" alt="Foto de ${esc(f.autorNombre || "alguien")}" loading="lazy"></button>`).join("")
+    : `<p class="tenue pequeno">Sin fotos todavía.</p>`;
+}
+
+function pintarComentarios() {
+  const ul = $("#fc-coments");
+  if (!ul) return;
+  ul.innerHTML = comentFicha.map((c) => `
+    <li><div class="item-cab"><span class="quien">${esc(c.autorNombre || "Alguien")}${c.autorUid === yo.uid ? " (tú)" : ""}</span>
+      <span class="tenue pequeno">${fechaCorta(c.fecha)}${puedoModerar(c.autorUid) ? ` · <button class="enlace en-linea" data-borrar-com="${c.id}">Borrar</button>` : ""}</span></div>
+      <p>${esc(c.texto)}</p></li>`).join("") || `<li class="tenue pequeno sin-linea">Nadie ha comentado aún.</li>`;
+}
+
+function crearSelectorNota(cont, inicial, alElegir) {
   let v = inicial;
-  cont.innerHTML = [1, 2, 3, 4, 5].map((i) => `<button type="button" data-v="${i}" aria-label="${i} estrella${i > 1 ? "s" : ""}">★</button>`).join("");
-  const refrescar = () => $$("button", cont).forEach((b) => b.classList.toggle("on", +b.dataset.v <= v));
-  cont.onclick = (e) => { const b = e.target.closest("button"); if (b) { v = +b.dataset.v === v ? 0 : +b.dataset.v; refrescar(); } };
+  cont.innerHTML = Array.from({ length: 10 }, (_, i) => i + 1)
+    .map((i) => `<button type="button" data-v="${i}" class="${claseNota(i)}" aria-label="Nota ${i}">${i}</button>`).join("");
+  const refrescar = () => $$("button", cont).forEach((b) => b.classList.toggle("on", +b.dataset.v === v));
+  cont.onclick = (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    v = +b.dataset.v;
+    refrescar();
+    alElegir?.(v);
+  };
+  cont._fijar = (n) => { v = n; refrescar(); };
   refrescar();
   return { valor: () => v };
+}
+
+/* ---------- Comentarios y fotos ---------- */
+function publicarComentario(rid, texto) {
+  return addDoc(collection(db, "restaurantes", rid, "comentarios"), {
+    texto, autorUid: yo.uid, autorNombre: miNombre(), fecha: serverTimestamp(),
+  });
+}
+
+// Reduce la foto en el navegador (las fotos del móvil pesan varios MB).
+function cargarImagen(file) {
+  return new Promise((ok, mal) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); ok(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); mal(new Error("imagen")); };
+    img.src = url;
+  });
+}
+function aJpeg(img, lado, limite) {
+  let max = lado, calidad = 0.82, url = "";
+  for (let intento = 0; intento < 12; intento++) {
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.naturalWidth * k);
+    c.height = Math.round(img.naturalHeight * k);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    url = c.toDataURL("image/jpeg", calidad);
+    if (url.length <= limite) return url;
+    if (calidad > 0.5) calidad -= 0.1; else max = Math.round(max * 0.8);
+  }
+  throw new Error("demasiado grande");
+}
+async function subirFotos(rid, files) {
+  const imgs = files.filter((f) => f.type.startsWith("image/"));
+  if (!imgs.length) return;
+  let hechas = 0;
+  for (const file of imgs) {
+    toast(`Subiendo foto ${hechas + 1} de ${imgs.length}…`);
+    try {
+      const img = await cargarImagen(file);
+      const grande = aJpeg(img, 1600, 850000);
+      const mini = aJpeg(img, 360, 50000);
+      const ref = doc(collection(db, "restaurantes", rid, "fotos"));
+      const lote = writeBatch(db);
+      lote.set(doc(db, "restaurantes", rid, "fotosHD", ref.id), { img: grande, autorUid: yo.uid });
+      lote.set(ref, { mini, autorUid: yo.uid, autorNombre: miNombre(), fecha: serverTimestamp() });
+      await lote.commit();
+      hechas++;
+    } catch (e) {
+      console.error("[restaurantes] foto:", e);
+      toast(`No se pudo subir «${file.name}».`);
+    }
+  }
+  if (hechas) toast(hechas === 1 ? "Foto subida." : `${hechas} fotos subidas.`);
+}
+
+async function verFoto(rid, fid) {
+  const f = fotosFicha.find((x) => x.id === fid);
+  if (!f) return;
+  const d = $("#d-foto");
+  $("#foto-img").src = f.mini;
+  $("#foto-pie").textContent = `${f.autorNombre || "Alguien"} · ${fechaCorta(f.fecha)}`;
+  const b = $("#b-borrar-foto");
+  b.hidden = !puedoModerar(f.autorUid);
+  b.textContent = "Borrar foto";
+  b.dataset.confirmar = "";
+  b.onclick = async () => {
+    if (b.dataset.confirmar !== "1") { b.dataset.confirmar = "1"; b.textContent = "¿Seguro?"; return; }
+    try {
+      const lote = writeBatch(db);
+      lote.delete(doc(db, "restaurantes", rid, "fotos", fid));
+      lote.delete(doc(db, "restaurantes", rid, "fotosHD", fid));
+      await lote.commit();
+      d.close();
+      toast("Foto borrada.");
+    } catch { toast("No se pudo borrar la foto."); }
+  };
+  d.showModal();
+  try {
+    const hd = await getDoc(doc(db, "restaurantes", rid, "fotosHD", fid));
+    if (hd.exists() && d.open) $("#foto-img").src = hd.data().img;
+  } catch {}
+}
+
+async function borrarRestaurante(rid) {
+  for (const sub of ["fotos", "fotosHD", "comentarios"]) {
+    const qs = await getDocs(collection(db, "restaurantes", rid, sub));
+    for (let i = 0; i < qs.docs.length; i += 400) {
+      const lote = writeBatch(db);
+      qs.docs.slice(i, i + 400).forEach((d) => lote.delete(d.ref));
+      await lote.commit();
+    }
+  }
+  await deleteDoc(doc(db, "restaurantes", rid));
 }
 
 /* ---------- Alta / edición ---------- */
@@ -522,7 +715,7 @@ function abrirEditor(r) {
   f.cocina.value = r?.cocina || "";
   f.precio.value = r?.precio || 0;
   f.contacto.value = r?.contacto || "";
-  estrellasEd = crearEstrellas($(".estrellas-input", f), 0);
+  estrellasEd = crearSelectorNota($(".notas-input", f), 0);
   $("#d-editar").showModal();
 
   if (!mapaEd) {
@@ -791,14 +984,9 @@ $("#f-rest").addEventListener("submit", async (ev) => {
       toast("Cambios guardados.");
     } else {
       const val = {};
-      if (estrellasEd.valor()) {
-        val[yo.uid] = {
-          nota: estrellasEd.valor(),
-          comentario: f.comentario.value.trim(),
-          nombre: yo.displayName || yo.email.split("@")[0],
-          fecha: serverTimestamp(),
-        };
-      }
+      if (estrellasEd.valor()) val[yo.uid] = { nota: estrellasEd.valor(), nombre: miNombre(), fecha: serverTimestamp() };
+      const texto = f.comentario.value.trim();
+      const fotos = [...f.fotos.files];
       const ref = await addDoc(collection(db, "restaurantes"), {
         ...datos,
         autorUid: yo.uid,
@@ -809,6 +997,8 @@ $("#f-rest").addEventListener("submit", async (ev) => {
       mapa.setView([ubic.lat, ubic.lng], 16);
       toast("Restaurante añadido.");
       seleccionado = ref.id;
+      if (texto) publicarComentario(ref.id, texto).catch(() => toast("No se pudo guardar el comentario."));
+      if (fotos.length) subirFotos(ref.id, fotos);
     }
     $("#d-editar").close();
   } catch (e) {
