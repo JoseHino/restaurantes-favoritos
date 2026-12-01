@@ -17,7 +17,13 @@
   background: var(--fondo);
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; height: 100%; overflow-x: hidden; overscroll-behavior: none; touch-action: manipulation; -webkit-text-size-adjust: 100%; }
+img { max-width: 100%; }
+/* La app de mapa queda fija: solo se desplazan la lista y los diálogos */
+html:has(#v-app:not([hidden])), html:has(#v-app:not([hidden])) body { overflow: hidden; height: 100dvh; }
+.app { height: 100dvh; }
+.lista, .dialogo { overscroll-behavior: contain; }
+.leaflet-container { touch-action: none; }
 body { font-size: 15px; line-height: 1.45; }
 [hidden] { display: none !important; }
 h1, h2, .marca { font-family: Fraunces, Georgia, serif; font-weight: 700; letter-spacing: -.01em; }
@@ -163,6 +169,8 @@ legend { font-size: .85rem; font-weight: 600; color: var(--tenue); padding: 0 .3
   .marca { font-size: 1rem; }
   #b-nuevo { padding: .4rem .7rem; }
   .dialogo { padding: 18px; }
+  /* 16px mínimo: con menos, el iPhone hace zoom al tocar el campo */
+  input, select, textarea, .filtros input, .filtros select { font-size: 16px; }
 }
 
 /* Notas del 1 al 10 */
