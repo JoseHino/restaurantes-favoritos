@@ -667,14 +667,59 @@ const COCINAS = {
 };
 const TIPOS = { cafe: "Cafetería", bar: "Bar", pub: "Pub", fast_food: "Comida rápida", ice_cream: "Heladería", biergarten: "Cervecería" };
 
+// Locales alrededor: primero Nominatim (rápido y estable); si no da nada, Overpass.
 async function localesCercanos(lat, lng, radio) {
-  const q = `[out:json][timeout:12];nwr(around:${radio},${lat},${lng})["amenity"~"^(restaurant|cafe|bar|pub|fast_food|ice_cream|biergarten|food_court)$"]["name"];out center tags 40;`;
+  try {
+    return await localesNominatim(lat, lng, radio);
+  } catch {
+    return localesOverpass(lat, lng, radio);
+  }
+}
+
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+async function localesNominatim(lat, lng, radio) {
+  const dLat = radio / 111320, dLng = radio / (111320 * Math.cos((lat * Math.PI) / 180));
+  const vista = new Map();
+  let algunoOk = false;
+  for (const [i, tipo] of ["restaurant", "bar", "cafe"].entries()) {
+    if (i) await espera(1100); // política de uso de Nominatim: 1 petición por segundo
+    try {
+      const res = await nominatim({
+        ruta: "search",
+        q: { q: tipo, viewbox: `${lng - dLng},${lat + dLat},${lng + dLng},${lat - dLat}`, bounded: 1, limit: 40, extratags: 1, addressdetails: 1 },
+      });
+      algunoOk = true;
+      for (const x of res) {
+        if (!x.name || vista.has(x.osm_type + x.osm_id)) continue;
+        const t = x.extratags || {}, a = x.address || {};
+        const la = +x.lat, lo = +x.lon;
+        const d = distanciaKm({ lat, lng }, { lat: la, lng: lo }) * 1000;
+        if (d > radio * 1.3) continue;
+        vista.set(x.osm_type + x.osm_id, {
+          nombre: x.name, lat: la, lng: lo,
+          cocina: cocinaDe(t.cuisine, x.type),
+          contacto: t.website || t["contact:website"] || t.phone || t["contact:phone"] || "",
+          direccion: [[a.road, a.house_number].filter(Boolean).join(", "), a.city || a.town || a.village].filter(Boolean).join(", "),
+          dist: d,
+        });
+      }
+    } catch {}
+  }
+  if (!algunoOk) throw new Error("nominatim");
+  return [...vista.values()].sort((a, b) => a.dist - b.dist).slice(0, 15);
+}
+function cocinaDe(cuisine, amenity) {
+  return (cuisine || "").split(/[;,]/).map((c) => COCINAS[c.trim()] || "").filter(Boolean)[0] || TIPOS[amenity] || "";
+}
+
+async function localesOverpass(lat, lng, radio) {
+  const q =`[out:json][timeout:12];nwr(around:${radio},${lat},${lng})["amenity"~"^(restaurant|cafe|bar|pub|fast_food|ice_cream|biergarten|food_court)$"]["name"];out center tags 40;`;
   const servidores = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
   let datos = null;
   for (const s of servidores) {
     try {
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 12000);
+      const t = setTimeout(() => ctrl.abort(), 8000);
       const r = await fetch(s, { method: "POST", body: new URLSearchParams({ data: q }), signal: ctrl.signal });
       clearTimeout(t);
       if (r.ok) { datos = await r.json(); break; }
@@ -684,7 +729,7 @@ async function localesCercanos(lat, lng, radio) {
   return datos.elements.map((el) => {
     const t = el.tags || {};
     const la = el.lat ?? el.center?.lat, lo = el.lon ?? el.center?.lon;
-    const coc = (t.cuisine || "").split(/[;,]/).map((c) => COCINAS[c.trim()] || "").filter(Boolean)[0] || TIPOS[t.amenity] || "";
+    const coc = cocinaDe(t.cuisine, t.amenity);
     const calle = [t["addr:street"], t["addr:housenumber"]].filter(Boolean).join(", ");
     return {
       nombre: t.name,
